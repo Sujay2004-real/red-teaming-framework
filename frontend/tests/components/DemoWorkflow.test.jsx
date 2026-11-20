@@ -2,11 +2,11 @@ import { afterEach, expect, test, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import App from '../App'
-import { AppContext } from '../lib/AppContext'
-import { setOperatorKey, KEY_STORAGE } from '../lib/api'
-import NewAssessmentPanel from './NewAssessmentPanel'
-import CommandCard from './CommandCard'
+import App from '../../src/App'
+import { AppContext } from '../../src/lib/AppContext'
+import { setOperatorKey, KEY_STORAGE } from '../../src/lib/api'
+import NewAssessmentPanel from '../../src/components/NewAssessmentPanel'
+import CommandCard from '../../src/components/CommandCard'
 
 afterEach(() => { setOperatorKey(''); vi.unstubAllGlobals() })
 const response = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => data })

@@ -1,8 +1,8 @@
 import { expect, test, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import FindingsPanel from './FindingsPanel'
-import { AppContext } from '../lib/AppContext'
+import FindingsPanel from '../../src/components/FindingsPanel'
+import { AppContext } from '../../src/lib/AppContext'
 
 test('evidence loads only when expanded and a review sends owner and retest evidence', async () => {
   const user = userEvent.setup()

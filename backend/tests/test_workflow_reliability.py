@@ -270,7 +270,7 @@ def test_migrations_fresh_and_legacy(tmp_path):
             with engine.begin() as connection:
                 connection.execute(text('CREATE TABLE targets (id INTEGER PRIMARY KEY, name VARCHAR NOT NULL, scope_domain_ip VARCHAR NOT NULL, created_at DATETIME)'))
                 connection.execute(text("INSERT INTO targets (id,name,scope_domain_ip) VALUES (1,'preserved','lab.test')"))
-        config = Config(); config.set_main_option('script_location', str(Path(__file__).parent / 'migrations'))
+        config = Config(); config.set_main_option('script_location', str(Path(__file__).parents[1] / 'migrations'))
         with engine.begin() as connection:
             config.attributes['connection'] = connection
             command.upgrade(config, 'head')

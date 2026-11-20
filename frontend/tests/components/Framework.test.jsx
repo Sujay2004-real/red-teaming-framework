@@ -1,10 +1,10 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, test, vi } from 'vitest'
-import { AppContext } from '../lib/AppContext'
-import ScenarioLibrary from './ScenarioLibrary'
-import WorkflowPanel from './WorkflowPanel'
-import CommandCard from './CommandCard'
+import { AppContext } from '../../src/lib/AppContext'
+import ScenarioLibrary from '../../src/components/ScenarioLibrary'
+import WorkflowPanel from '../../src/components/WorkflowPanel'
+import CommandCard from '../../src/components/CommandCard'
 
 const scenario = { id: 'web', version: '1.0.0', name: 'Web checks', description: 'Review application responses', inputs: { url: { label: 'Application URL', type: 'url' } }, steps: [{ id: 'headers' }] }
 const target = { id: 1, name: 'App', scope_domain_ip: 'http://app.test' }

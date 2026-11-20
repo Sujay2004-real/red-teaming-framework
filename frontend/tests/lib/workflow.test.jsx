@@ -1,9 +1,9 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
-import { createRequest, getOperatorKey, KEY_STORAGE, setOperatorKey } from './api'
-import { useAssessment } from './useAssessment'
-import { useExecution } from './useExecution'
-import { useRecommendations } from './useRecommendations'
+import { createRequest, getOperatorKey, KEY_STORAGE, setOperatorKey } from '../../src/lib/api'
+import { useAssessment } from '../../src/lib/useAssessment'
+import { useExecution } from '../../src/lib/useExecution'
+import { useRecommendations } from '../../src/lib/useRecommendations'
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); setOperatorKey('') })
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }

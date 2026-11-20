@@ -6,11 +6,14 @@ real target.
 
 ## Backend
 
+Test sources and shared pytest configuration live in `backend/tests/`.
+Discovery and application import paths are configured in `backend/pytest.ini`.
+
 Install the development requirements, then run from the repository root:
 
 ```sh
 python -m pip install -r backend/requirements-dev.txt
-python -m pytest backend -q -p no:cacheprovider
+python -m pytest backend/tests -q -p no:cacheprovider
 ```
 
 Tests use temporary databases, encryption keys and authenticated clients.
@@ -22,6 +25,10 @@ To avoid writing test state into the application database, set an isolated
 database and secret key when running custom scripts or interactive checks.
 
 ## Frontend
+
+Test sources live in `frontend/tests/components/` and `frontend/tests/lib/`.
+Shared browser-test setup is in `frontend/tests/test-setup.js`; Vitest discovery
+is configured in `frontend/vite.config.js`.
 
 Run from `frontend/` with Node.js 22:
 

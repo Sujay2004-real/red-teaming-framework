@@ -20,8 +20,8 @@ Vite serves port 5173. `VITE_API_URL` selects the browser API base, defaulting t
 origins, configure API `CORS_ALLOW_ORIGINS`. Neither setting replaces the
 operator key.
 
-Tests mock backend responses and do not execute scanners. Use the current CI
-run for release evidence rather than relying on a dated local count.
+Tests under `tests/` mock backend responses and do not execute scanners. Use the
+current CI run for release evidence rather than relying on a dated local count.
 
 ## Source map
 
@@ -37,6 +37,7 @@ run for release evidence rather than relying on a dated local count.
 | Analysis and evidence | `AnalysisPanel.jsx`, `FindingsPanel.jsx`, `CampaignPanel.jsx`, `AuditTrailPanel.jsx` |
 | Settings and reports | `ConfigurationPanel.jsx`, `ReportVersions.jsx`, `CrewPanel.jsx` |
 | Presentation | `src/App.css`, `src/interface.css`, `src/components/Icon.jsx` |
+| Automated tests | `tests/components/`, `tests/lib/`, `tests/test-setup.js` |
 
 Component names are under `src/components/`; hooks are under `src/lib/`.
 

@@ -1,8 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
-import App from '../App'
-import { setOperatorKey } from '../lib/api'
+import App from '../../src/App'
+import { setOperatorKey } from '../../src/lib/api'
 
 afterEach(() => { setOperatorKey(''); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 const response = data => Promise.resolve({ ok: true, status: 200, json: async () => structuredClone(data) })

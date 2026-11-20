@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import ObjectiveEvidence from './ObjectiveEvidence'
+import ObjectiveEvidence from '../../src/components/ObjectiveEvidence'
 
 const criterion = {
   kind: 'sql_injection', label: 'Confirm SQL injection', endpoint: 'http://lab.test/products?id=1',
