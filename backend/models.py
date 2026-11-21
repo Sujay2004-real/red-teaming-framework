@@ -275,6 +275,10 @@ class ExecuteRequest(BaseModel):
     plan_version: Optional[int] = Field(default=None, ge=1)
 
 
+class StepDelete(BaseModel):
+    plan_version: int = Field(ge=1)
+
+
 class PlanUpdate(BaseModel):
     plan: List[Dict[str, Any]]
     plan_version: Optional[int] = Field(default=None, ge=1)

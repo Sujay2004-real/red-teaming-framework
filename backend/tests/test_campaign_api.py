@@ -21,6 +21,7 @@ from database import (
 from fastapi.testclient import TestClient
 from main import app, ingest_execution_evidence
 from modules.footholds import fingerprint_secret
+from modules.policy_engine import policy_engine
 from modules.secret_store import encrypt_secret
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -108,6 +109,43 @@ def test_campaign_stays_locked_without_aggressive_lab(ctx):
     # And the lab-only phases cannot be drafted for it, whatever the plan says.
     blocked = ctx.client.post(f"/assessments/{assessment['id']}/phases/credential_validation/plan")
     assert blocked.status_code == 422
+
+
+@pytest.mark.parametrize('aggressive', [False, True])
+def test_exploitation_phase_drafts_for_authorized_web_target(ctx, aggressive):
+    target = make_target(ctx, aggressive=aggressive, address='192.168.56.10:3000',
+                         scopes=['192.168.56.10'])
+    assessment = make_assessment(ctx, target, plan=[
+        {'tool': 'nmap', 'command': 'nmap -sV 192.168.56.10'},
+    ])
+    aid = assessment['id']
+    with ctx.session() as db:
+        row = db.get(Assessment, aid)
+        row.engagement_brief = {'targets': [{
+            'address': target['scope_domain_ip'],
+            'verification_endpoints': ['/rest/user/login'],
+        }]}
+        db.commit()
+    advance_to(ctx, aid, 'vuln_analysis', ['recon'])
+
+    response = ctx.client.post(f'/assessments/{aid}/phases/exploitation/plan')
+    assert response.status_code == 200, response.json()
+    body = response.json()
+    steps = [step for step in body['plan'] if step['phase'] == 'exploitation']
+    assert steps
+    assert any(step['tool'] == 'curl' and '/rest/user/login' in step['command']
+               for step in steps)
+    assert any('--dump' in step['command'] for step in steps) is aggressive
+    for step in steps:
+        valid, reason, _ = policy_engine.validate_command(
+            step['command'], target['authorized_scopes'], expected_tool=step['tool'],
+            allow_exploitation=True, aggressive=aggressive)
+        assert valid, reason
+    assert body['current_phase'] == 'exploitation'
+    assert body['status'] == 'awaiting_approval'
+    with ctx.session() as db:
+        assert db.get(Assessment, aid).plan == body['plan']
+        assert db.query(ToolExecution).filter_by(assessment_id=aid).count() == 0
 
 
 def test_msf_evidence_becomes_foothold_and_masked_loot(ctx):

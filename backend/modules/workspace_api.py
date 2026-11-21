@@ -5,16 +5,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import or_, func
-from sqlalchemy.orm import Session, defer
-from database import Assessment, Finding, FindingReview, ReportVersion, ToolExecution, get_db, utcnow
+from sqlalchemy.orm import Session, load_only
+from database import Assessment, ExecutionAttempt, Finding, FindingReview, ReportVersion, ToolExecution, get_db, utcnow
 from modules.api_auth import verify_operator_key
 from modules.campaign_objectives import objective_result
+from modules.explanations import explain_execution, explain_objective_result
 
 router = APIRouter(dependencies=[Depends(verify_operator_key)])
 
 
-def require_assessment(db, assessment_id):
-    row = db.get(Assessment, assessment_id)
+def require_assessment(db, assessment_id, *, fields=()):
+    options = [load_only(*fields)] if fields else []
+    row = db.get(Assessment, assessment_id, options=options)
     if not row:
         raise HTTPException(404, 'Assessment not found')
     return row
@@ -26,9 +28,9 @@ def review_data(row):
 
 @router.get('/catalog/assessments')
 def catalog(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), db: Session = Depends(get_db)):
-    query = db.query(Assessment)
-    rows = query.order_by(Assessment.id.desc()).offset(offset).limit(limit).all()
     fields = ('id', 'target_id', 'objective', 'status', 'current_phase', 'created_at', 'completed_at', 'plan_version')
+    query = db.query(Assessment.id)
+    rows = query.with_entities(*(getattr(Assessment, key) for key in fields)).order_by(Assessment.id.desc()).offset(offset).limit(limit).all()
     return {'items': [{k: getattr(row, k) for k in fields} for row in rows], 'total': query.count(),
             'reported_total': query.filter(Assessment.status == 'reported').count(), 'offset': offset, 'limit': limit}
 
@@ -39,19 +41,23 @@ def snapshot(assessment_id: int, db: Session = Depends(get_db)):
     row = require_assessment(db, assessment_id)
     result = serialize_assessment(row)
     executions = db.query(ToolExecution).filter_by(assessment_id=assessment_id).options(
-        defer(ToolExecution.stdout), defer(ToolExecution.live_output)).order_by(ToolExecution.step_index).all()
+        load_only(ToolExecution.id, ToolExecution.step_index, ToolExecution.tool_name, ToolExecution.command,
+                  ToolExecution.return_code, ToolExecution.state, ToolExecution.attempt, ToolExecution.duration_ms,
+                  ToolExecution.executed_at, ToolExecution.execution_host, ToolExecution.stderr,
+                  ToolExecution.approved_by_user, ToolExecution.evidence_sha256)).order_by(ToolExecution.step_index).all()
     result['executions'] = [{k: getattr(e, k) for k in ('id', 'step_index', 'tool_name', 'command', 'return_code', 'state', 'attempt', 'duration_ms', 'executed_at', 'execution_host')}
                             | {'complete': e.return_code is not None, 'retryable': is_retryable(e)} for e in executions]
     result['finding_count'] = db.query(Finding).filter_by(assessment_id=assessment_id).count()
     result['findings'] = []
     # The network-inventory panel reads discovered_hosts off the same load path
-    # the UI uses (this snapshot), so populate it here. stdout is deferred above
-    # for weight, so pull just the nmap rows (few) with their output loaded.
-    host_executions = db.query(ToolExecution).filter_by(assessment_id=assessment_id, tool_name='nmap').all()
+    # the UI uses (this snapshot), so pull only nmap's public output, not its
+    # encrypted original or other large execution columns.
+    host_executions = db.query(ToolExecution.tool_name, ToolExecution.stdout).filter_by(assessment_id=assessment_id, tool_name='nmap').all()
     result['discovered_hosts'] = discovered_hosts_for(host_executions)
-    result['objective_result'] = objective_result(db, row)
+    objectives = objective_result(db, row)
+    result['objective_result'] = explain_objective_result(objectives)
     from modules.framework import snapshot as framework_snapshot
-    result['framework'] = framework_snapshot(db, row) if row.scenario or row.framework_state else None
+    result['framework'] = framework_snapshot(db, row, executions=executions, objectives=objectives) if row.scenario or row.framework_state else None
     return result
 
 
@@ -59,7 +65,7 @@ def snapshot(assessment_id: int, db: Session = Depends(get_db)):
 def findings(assessment_id: int, offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
              search: str = Query('', max_length=200), severity: str = '', verification: str = '',
              tool: str = '', db: Session = Depends(get_db)):
-    require_assessment(db, assessment_id)
+    require_assessment(db, assessment_id, fields=(Assessment.id,))
     query = db.query(Finding).filter_by(assessment_id=assessment_id)
     if search:
         query = query.filter(or_(Finding.title.contains(search, autoescape=True), Finding.endpoint.contains(search, autoescape=True)))
@@ -73,21 +79,21 @@ def findings(assessment_id: int, offset: int = Query(0, ge=0), limit: int = Quer
     # Aggregate the filtered result before pagination; the severity chart must
     # describe the whole matching set, rather than just the visible 30 rows.
     severity_counts = dict(query.with_entities(Finding.severity, func.count(Finding.id)).group_by(Finding.severity).all())
-    rows = query.options(defer(Finding.evidence), defer(Finding.exploit_evidence)).order_by(Finding.priority_score.desc(), Finding.id).offset(offset).limit(limit).all()
-    reviews = {r.fingerprint: r for r in db.query(FindingReview).filter_by(assessment_id=assessment_id).filter(FindingReview.fingerprint.in_([r.fingerprint for r in rows])).all()}
     fields = ('id', 'fingerprint', 'title', 'severity', 'endpoint', 'parameter', 'priority_score', 'confidence_score', 'verification', 'source_tools', 'phase')
+    rows = query.with_entities(*(getattr(Finding, key) for key in fields)).order_by(Finding.priority_score.desc(), Finding.id).offset(offset).limit(limit).all()
+    reviews = {r.fingerprint: r for r in db.query(FindingReview).filter_by(assessment_id=assessment_id).filter(FindingReview.fingerprint.in_([r.fingerprint for r in rows])).all()}
     return {'items': [{k: getattr(r, k) for k in fields} | {'review': review_data(reviews.get(r.fingerprint))} for r in rows],
             'total': total, 'severity_counts': severity_counts, 'offset': offset, 'limit': limit}
 
 
 @router.get('/assessments/{assessment_id}/findings/{finding_id}')
 def finding_detail(assessment_id: int, finding_id: int, db: Session = Depends(get_db)):
-    from main import serialize_finding
+    from main import public_evidence_context, serialize_finding
     row = db.query(Finding).filter_by(id=finding_id, assessment_id=assessment_id).first()
     if not row:
         raise HTTPException(404, 'Finding not found')
     review = db.query(FindingReview).filter_by(assessment_id=assessment_id, fingerprint=row.fingerprint).first()
-    return serialize_finding(row) | {'review': review_data(review)}
+    return serialize_finding(row, public_evidence_context(db, assessment_id)) | {'review': review_data(review)}
 
 
 class ReviewUpdate(BaseModel):
@@ -153,10 +159,32 @@ def execution_evidence(assessment_id: int, execution_id: int, db: Session = Depe
     return serialize_execution(row)
 
 
+@router.get('/assessments/{assessment_id}/executions/{execution_id}/explanation')
+def execution_explanation(assessment_id: int, execution_id: int, offset: int = Query(0, ge=0),
+                          limit: int = Query(60, ge=1, le=200), attempt: int | None = Query(None, ge=1),
+                          db: Session = Depends(get_db)):
+    row = db.query(ToolExecution).filter_by(id=execution_id, assessment_id=assessment_id).first()
+    if not row:
+        raise HTTPException(404, 'Execution not found')
+    if attempt is None or attempt == (row.attempt or 1):
+        snapshot = {key: getattr(row, key) for key in ('id', 'tool_name', 'command', 'stdout', 'stderr', 'state', 'return_code', 'attempt')}
+        digest = row.evidence_sha256 or ''
+    else:
+        archived = db.query(ExecutionAttempt).filter_by(assessment_id=assessment_id, execution_id=execution_id, attempt=attempt).first()
+        if not archived:
+            raise HTTPException(404, 'Execution attempt not found')
+        snapshot, digest = archived.snapshot or {}, archived.evidence_sha256 or ''
+    from modules.evidence import known_secrets, redact
+    explanation = explain_execution(redact(snapshot, known_secrets(db, assessment_id)), offset=offset, limit=limit)
+    return {'execution_id': row.id, 'attempt': snapshot.get('attempt') or 1, 'evidence_sha256': digest, **explanation}
+
+
 @router.get('/assessments/{assessment_id}/reports')
 def report_versions(assessment_id: int, db: Session = Depends(get_db)):
-    require_assessment(db, assessment_id)
-    return [{k: getattr(r, k) for k in ('id', 'digest', 'provenance', 'created_at', 'restricted')} for r in db.query(ReportVersion).filter_by(assessment_id=assessment_id).order_by(ReportVersion.id.desc()).all()]
+    require_assessment(db, assessment_id, fields=(Assessment.id,))
+    fields = ('id', 'digest', 'provenance', 'created_at', 'restricted')
+    rows = db.query(*(getattr(ReportVersion, key) for key in fields)).filter_by(assessment_id=assessment_id).order_by(ReportVersion.id.desc()).all()
+    return [{key: getattr(row, key) for key in fields} for row in rows]
 
 
 @router.get('/assessments/{assessment_id}/reports/{version_id}')

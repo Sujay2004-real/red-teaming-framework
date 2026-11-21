@@ -3,10 +3,22 @@ import os
 
 class Reporter:
     def __init__(self):
+        from modules.explanations import highlight_segments, transcript_segments
         self.template_dir = os.path.join(os.path.dirname(__file__), 'templates')
         self.env = Environment(loader=FileSystemLoader(self.template_dir), autoescape=select_autoescape(['html']))
+        self.env.globals.update(highlight_segments=highlight_segments, transcript_segments=transcript_segments)
 
-    def generate_html_report(self, target, objective, findings, executions, output_path, engagement_brief=None, analysis_mode='', current_phase='recon', phase_summary=None, attack_paths=None, provenance=None, campaign=None, objective_result=None, framework_report=None):
+    def generate_html_report(self, target, objective, findings, executions, output_path, engagement_brief=None, analysis_mode='', current_phase='recon', phase_summary=None, attack_paths=None, provenance=None, campaign=None, objective_result=None, framework_report=None, plan=None, plan_explanations=None):
+        from modules.exploitation_examples import exploitation_example
+        from modules.explanations import explain_execution, explain_finding, explain_plan
+        findings = [{**finding, 'exploitation_example': exploitation_example(finding),
+                     'explanation': finding.get('explanation') or explain_finding(finding, executions)} for finding in findings]
+        # Reports include every retained line; the UI pages the same explanation.
+        executions = [{**execution, 'explanation': explain_execution(execution, limit=max(60,
+            (execution.get('stdout') or '').count('\n') + (execution.get('stderr') or '').count('\n') + 2))} for execution in executions]
+        plan = plan if plan is not None else [{'tool': e.get('tool_name') or e.get('tool'), 'command': e.get('command', ''),
+                                               'reason': '', 'phase': e.get('phase') or 'recon'} for e in executions]
+        plan_explanations = plan_explanations if plan_explanations is not None else explain_plan(plan)
         template = self.env.get_template('report_template.html')
         severity_counts = {level: sum(1 for f in findings if f.get('severity') == level) for level in ('Critical','High','Medium','Low')}
         verified_counts = {
@@ -33,7 +45,7 @@ class Reporter:
             key: [row for row in (evidence.get(key) or []) if isinstance(row, dict)]
             for key in ('footholds', 'loot', 'hosts', 'children')
         }
-        html = template.render(target=target, objective=objective, findings=findings, executions=executions, total_findings=len(findings), severity_counts=severity_counts, verified_counts=verified_counts, engagement=engagement, analysis_mode=analysis_mode or '', current_phase=current_phase or 'recon', phase_summary=phase_summary or [], attack_paths=attack_paths or [], provenance=provenance or {}, post_exploitation=post_exploitation, objective_result=objective_result or {}, framework=framework_report or {})
+        html = template.render(target=target, objective=objective, findings=findings, executions=executions, plan=plan, plan_explanations=plan_explanations, total_findings=len(findings), severity_counts=severity_counts, verified_counts=verified_counts, engagement=engagement, analysis_mode=analysis_mode or '', current_phase=current_phase or 'recon', phase_summary=phase_summary or [], attack_paths=attack_paths or [], provenance=provenance or {}, post_exploitation=post_exploitation, objective_result=objective_result or {}, framework=framework_report or {})
         from modules.report_versions import atomic_write
         atomic_write(output_path, html.encode('utf-8'))
         return output_path

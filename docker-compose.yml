@@ -47,9 +47,8 @@ services:
 
   # The toolkit runs alone: the assessment targets (a self-hosted application
   # on the host, a Kali attacker VM, or any real authorized client system)
-  # live outside this Compose stack. On Linux, uncomment network_mode: host
-  # on the backend to put the scanners directly on the host network for
-  # accurate LAN subnet scans.
+  # live outside this Compose stack. See docs/linux.md for Linux host routing
+  # and the settings to replace when choosing host networking.
 
 volumes:
   data_volume:

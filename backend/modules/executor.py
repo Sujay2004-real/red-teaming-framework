@@ -46,19 +46,23 @@ class LiveRegistry:
     def start(self, execution_id, command, secrets=()):
         with self._lock:
             self._streams[execution_id] = {'command': command, 'output': '', 'cursor': 0, 'done': False,
-                                           '_raw': '', '_secrets': set(secrets)}
+                                           '_raw': '', '_secrets': set(secrets), '_complete': 0,
+                                           '_published': 0}
 
     def append(self, execution_id, text):
         with self._lock:
             entry = self._streams.get(execution_id)
-            if entry is not None:
-                from modules.evidence import redact
-                # Retain the beginning, including table headers. Never publish
-                # a chunk fragment or the middle of an overlong secret line.
-                entry['_raw'] = (entry['_raw'] + text)[:LIVE_BUFFER_CHARS]
-                complete = entry['_raw'].rfind('\n') + 1
-                entry['output'] = redact(entry['_raw'][:complete], entry['_secrets'])
-                entry['cursor'] = len(entry['output'])
+            if entry is None or not text:
+                return
+            remaining = LIVE_BUFFER_CHARS - len(entry['_raw'])
+            if remaining <= 0:
+                return
+            retained = text[:remaining]
+            previous_length = len(entry['_raw'])
+            entry['_raw'] += retained
+            newline = retained.rfind('\n')
+            if newline >= 0:
+                entry['_complete'] = previous_length + newline + 1
 
     def finish(self, execution_id):
         with self._lock:
@@ -69,6 +73,14 @@ class LiveRegistry:
             entry = self._streams.get(execution_id)
             if entry is None:
                 return None
+            if not internal and entry['_complete'] != entry['_published']:
+                from modules.evidence import redact
+                # Coalesce arriving chunks until a consumer needs a projection.
+                # Keep the entire retained context for credential tables and
+                # private keys; partial and cap-truncated lines stay private.
+                entry['output'] = redact(entry['_raw'][:entry['_complete']], entry['_secrets'])
+                entry['cursor'] = len(entry['output'])
+                entry['_published'] = entry['_complete']
             public = {key: value for key, value in entry.items() if not key.startswith('_')}
             if internal:
                 public['output'] = entry['_raw']

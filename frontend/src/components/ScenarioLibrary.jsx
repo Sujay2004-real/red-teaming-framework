@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react'
 import { useApp } from '../lib/AppContext'
 import { useResource } from '../lib/useResource'
+import Icon from './Icon'
 import './Framework.css'
 
-export default function ScenarioLibrary({ targets, onCreated }) {
+export default function ScenarioLibrary({ targets, onCreated, onNavigateTargets }) {
   const { request, busy } = useApp()
   const [revision, setRevision] = useState(0)
   const [offset, setOffset] = useState(0)
@@ -59,16 +60,17 @@ export default function ScenarioLibrary({ targets, onCreated }) {
     finally { setWorking(false) }
   }
   return <div className="framework-library">
-    <section className="panel"><span className="eyebrow">REUSABLE CAMPAIGNS</span><h2>Scenario library</h2>
+    <section className="panel"><span className="eyebrow">REUSABLE CAMPAIGNS</span><h2>Choose your starting point</h2>
       <p className="muted">Choose a workflow, bind an authorized target, and review its commands. Each execution requires your approval.</p>
       {error && <p role="alert">{error}<button onClick={() => setRevision(v => v + 1)}>Retry library</button></p>}
       {!data && !error && <p role="status">Loading scenarios…</p>}
       <div className="scenario-grid">{data?.items?.map(item => <button type="button" key={`${item.id}@${item.version}`}
         className={`scenario-choice secondary${chosen?.id === item.id && chosen?.version === item.version ? ' selected' : ''}`}
         aria-pressed={chosen?.id === item.id && chosen?.version === item.version} disabled={working || busy} onClick={() => select(item)}>
-        <b>{item.name}</b><span>{item.description}</span><small>Version {item.version} · {item.steps.length} steps</small>
+        <span className="scenario-title"><span className="scenario-symbol"><Icon name={item.id.includes('phone') ? 'phone' : item.id.includes('network') ? 'target' : item.id.includes('injection') ? 'exploiter' : 'layers'} /></span><b>{item.name}</b></span><span>{item.description}</span><span className="scenario-meta"><small>v{item.version} · {item.steps.length} steps</small><Icon name={chosen?.id === item.id && chosen?.version === item.version ? 'check' : 'arrow-up-right'} /></span>
       </button>)}</div>
       {!!data && data.total > 30 && <div className="framework-actions"><button disabled={offset === 0} onClick={() => setOffset(v => Math.max(0, v - 30))}>Previous</button><button disabled={offset + 30 >= data.total} onClick={() => setOffset(v => v + 30)}>Next</button></div>}
+      {!targets.length && onNavigateTargets && <div className="engine-note"><Icon name="target" /><div><b>Add a target to use these scenarios</b><p>Register the application or host you want to assess, then bind it to a workflow.</p><button type="button" className="text-button" onClick={onNavigateTargets}>Open target inventory<Icon name="arrow" /></button></div></div>}
     </section>
     {chosen && <section className="panel"><h2>{chosen.name}</h2>
       <form onSubmit={inspect} className="framework-form">

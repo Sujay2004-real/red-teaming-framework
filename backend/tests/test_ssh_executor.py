@@ -9,6 +9,7 @@ needing a live VM in CI.
 """
 
 import asyncio
+import io
 import shlex
 
 import pytest
@@ -38,11 +39,11 @@ class FakeChannel:
 
 class FakeStdout:
     def __init__(self, text):
-        self._text = text.encode()
+        self._stream = io.BytesIO(text.encode())
         self.channel = FakeChannel()
 
-    def read(self):
-        return self._text
+    def read(self, size=-1):
+        return self._stream.read(size)
 
 
 class FakeTransport:
@@ -210,6 +211,51 @@ def test_recapture_streams_deltas_and_resets_on_churn(monkeypatch):
     assert (captured, delta) == ('x\nc\nd\n', 'x\nc\nd\n')
 
 
+def test_recapture_does_not_duplicate_scrolling_overlap(monkeypatch):
+    monkeypatch.setattr(ssh_executor_module, '_pane_text', lambda client: 'b\nc\nd\n')
+    chunks = []
+    captured, delta = _recapture(None, 'a\nb\nc\n', chunks)
+    assert captured == 'b\nc\nd\n'
+    assert delta == 'd\n' and chunks == ['d\n']
+
+
+def test_recapture_does_not_replay_unchanged_rows_on_redraw(monkeypatch):
+    monkeypatch.setattr(ssh_executor_module, '_pane_text', lambda client: 'header\nprogress 20%\n')
+    _, delta = _recapture(None, 'header\nprogress 10%\n')
+    assert delta == 'progress 20%\n'
+
+
+def test_trim_transcript_uses_current_marker_not_an_old_identical_command():
+    command, token = 'curl -I http://lab.test', 'current'
+    transcript = '\n'.join([
+        f'prompt $ {command}; echo "{_marker_for("previous")}:$?"',
+        'Old assessment output',
+        f'{_marker_for("previous")}:0',
+        f'prompt $ {command}; echo "{_marker_for(token)}:$?"',
+        'HTTP/1.1 204 No Content',
+        f'{_marker_for(token)}:0',
+    ])
+    assert _trim_transcript(transcript, token, command) == 'HTTP/1.1 204 No Content'
+
+
+def test_pane_capture_retention_is_bounded_and_keeps_the_tail(monkeypatch):
+    text = 'old history\n' * 100 + 'latest output\n'
+
+    class CaptureVm(FakeVm):
+        def exec_command(self, command, **kwargs):
+            self.capture_command = command
+            return None, FakeStdout(text), None
+
+    vm = CaptureVm([])
+    monkeypatch.setattr(ssh_executor_module, 'MAX_CAPTURE_BYTES', 64)
+    monkeypatch.setattr(ssh_executor_module, 'READ_CHUNK_BYTES', 32)
+    captured = ssh_executor_module._pane_text(vm)
+    assert len(captured.encode()) <= 64
+    assert captured.endswith('latest output\n')
+    assert captured.truncated is True
+    assert f'-S -{ssh_executor_module.TMUX_CAPTURE_LINES}' in vm.capture_command
+
+
 def test_strip_ansi_removes_escapes():
     assert strip_ansi('SSLv3 \x1b[32menabled\x1b[0m') == 'SSLv3 enabled'
 
@@ -237,6 +283,105 @@ def test_execute_command_success_types_streams_and_attests(monkeypatch, fast_pol
     assert host['os'] == 'Kali GNU/Linux Rolling'
     assert host['hostname'] == 'kali-vm' and host['user'] == 'root'
     assert host['host_key_fingerprint'].startswith('SHA256:')
+
+
+def test_fast_command_already_finished_in_first_capture(monkeypatch, fast_polling):
+    class FastVm(FakeVm):
+        def pane_text(self):
+            self.captures = self.captures_at_command + len(self.output_lines) + 1
+            return super().pane_text()
+
+    vm = FastVm(['HTTP/1.1 204 No Content'], exit_code=0)
+    executor = make_executor(monkeypatch, vm)
+    monkeypatch.setattr(ssh_executor_module.time, 'sleep', lambda seconds: pytest.fail('finished command was polled again'))
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', settings=SETTINGS))
+    assert result['return_code'] == 0
+    assert result['stdout'] == 'HTTP/1.1 204 No Content'
+    assert vm.interrupts == 0
+
+
+def test_output_cap_does_not_hide_a_later_exit_marker(monkeypatch, fast_polling):
+    lines = [f'result {index}: ' + 'x' * 40 for index in range(12)]
+    vm = FakeVm(lines, exit_code=7)
+    executor = make_executor(monkeypatch, vm)
+    monkeypatch.setattr(ssh_executor_module, 'MAX_OUTPUT_CHARS', 32)
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', settings=SETTINGS))
+    assert result['return_code'] == 7
+    assert result['stdout'] == lines[0][:32] + '\n[stdout truncated]'
+    assert '_RT_EXIT_' not in result['stdout']
+    assert vm.interrupts == 0
+
+
+def test_scrolling_pane_preserves_each_output_line_once(monkeypatch, fast_polling):
+    class ScrollingVm(FakeVm):
+        def pane_text(self):
+            return '\n'.join(super().pane_text().splitlines()[-4:]) + '\n'
+
+    lines = [f'observation {index}' for index in range(12)]
+    vm = ScrollingVm(lines)
+    executor = make_executor(monkeypatch, vm)
+    streamed = []
+    monkeypatch.setattr(ssh_executor_module.live_registry, 'append', lambda identifier, text: streamed.append(text))
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', execution_id=99, settings=SETTINGS))
+    assert result['return_code'] == 0
+    assert result['stdout'] == '\n'.join(lines)
+    assert ''.join(streamed) == '\n'.join(lines) + '\n'
+
+
+def test_marker_outside_retained_capture_still_reports_completion(monkeypatch, fast_polling):
+    class FastVm(FakeVm):
+        def pane_text(self):
+            self.captures = self.captures_at_command + len(self.output_lines) + 1
+            return super().pane_text()
+
+    vm = FastVm(['x' * 1000], exit_code=2)
+    executor = make_executor(monkeypatch, vm)
+    monkeypatch.setattr(ssh_executor_module, 'MAX_CAPTURE_BYTES', 80)
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', settings=SETTINGS))
+    assert result['return_code'] == 2
+    assert 'some output is unavailable' in result['stdout']
+    assert 'x' * 50 not in result['stdout']
+    assert vm.interrupts == 0
+
+
+def test_capture_failure_interrupts_and_preserves_prior_output(monkeypatch, fast_polling):
+    vm = FakeVm(['first observation', 'second observation'])
+    executor = make_executor(monkeypatch, vm)
+    capture = ssh_executor_module._pane_text
+
+    def fail_third_capture(client):
+        if client.captures >= 2:
+            raise OSError('Synthetic capture failure')
+        return capture(client)
+
+    monkeypatch.setattr(ssh_executor_module, '_pane_text', fail_third_capture)
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', settings=SETTINGS))
+    assert result['return_code'] == -1
+    assert result['stdout'] == 'first observation'
+    assert 'output is partial' in result['stderr']
+    assert vm.interrupts == 1
+
+
+def test_capture_gap_withholds_fragments_without_their_secret_context(monkeypatch, fast_polling):
+    secret_fragment = 'Unattributable-Private-Key-Continuation'
+
+    class DiscontinuousVm(FakeVm):
+        def pane_text(self):
+            if self.captures >= 3:
+                token = self.typed[-1].split('__RT_EXIT_')[1].split('__')[0]
+                return secret_fragment + '\n' + f'{_marker_for(token)}:0\n'
+            return super().pane_text()
+
+    vm = DiscontinuousVm(['trusted observation', 'never retained'])
+    executor = make_executor(monkeypatch, vm)
+    streamed = []
+    monkeypatch.setattr(ssh_executor_module.live_registry, 'append', lambda identifier, text: streamed.append(text))
+    result = run(executor.execute_command('curl', 'curl -I http://lab.test', execution_id=99, settings=SETTINGS))
+    assert result['return_code'] == 0
+    assert result['stdout'].startswith('trusted observation\n')
+    assert 'some output is unavailable' in result['stdout']
+    assert secret_fragment not in result['stdout']
+    assert ''.join(streamed) == 'trusted observation\n'
 
 
 def test_execution_streams_to_live_registry(monkeypatch, fast_polling):

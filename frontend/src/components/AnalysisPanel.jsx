@@ -10,8 +10,8 @@ export default function AnalysisPanel({ selected, currentPhase, phaseSteps, phas
   return <section className="panel action-panel">
     <div>
       <h2>Analysis &amp; report</h2>
-      <p>Correlates outputs, removes duplicate findings, and calculates transparent risk and priority scores.</p>
-      <span className="action-status">{canAnalyze ? `All enabled ${PHASE_LABEL(currentPhase).toLowerCase()} steps complete` : `${phaseCompleted.length}/${phaseSteps.length || 0} ${PHASE_LABEL(currentPhase).toLowerCase()} steps complete${planDirty ? ' · unsaved plan edits' : ''}`}</span>
+      <p>Correlates outputs, explains each observation and score, and links findings to their evidence. Reports include the step rationale, output meanings, attack examples, and retests.</p>
+      <span className="action-status">{canAnalyze ? phaseSteps.length ? `All remaining ${PHASE_LABEL(currentPhase).toLowerCase()} steps complete` : 'No commands remain in this phase. Analyze results to continue.' : `${phaseCompleted.length}/${phaseSteps.length || 0} ${PHASE_LABEL(currentPhase).toLowerCase()} steps complete${planDirty ? ' · unsaved plan edits' : ''}`}</span>
       {selected.analysis_mode && <span className="analysis-mode">Analyzed with: {selected.analysis_mode === 'ai-provider' ? 'AI provider' : 'deterministic local analyzer'}</span>}
     </div>
     <div>

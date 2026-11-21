@@ -37,11 +37,12 @@ def release(db, worker_id, execution_id):
     db.query(ExecutionLease).filter_by(worker_id=worker_id, execution_id=execution_id).delete(synchronize_session=False)
 
 
-def heartbeat(db, worker_id):
+def heartbeat(db, worker_id, *, prune=True):
     row = db.get(WorkerRegistration, worker_id)
     if row is None:
         row = WorkerRegistration(id=worker_id, hostname=socket.gethostname(),
                                  capabilities=[tool for tool in policy_engine.tool_registry() if shutil.which(tool)])
         db.add(row)
     row.heartbeat_at = utcnow()
-    db.query(WorkerRegistration).filter(WorkerRegistration.heartbeat_at < utcnow() - timedelta(days=7)).delete(synchronize_session=False)
+    if prune:
+        db.query(WorkerRegistration).filter(WorkerRegistration.heartbeat_at < utcnow() - timedelta(days=7)).delete(synchronize_session=False)

@@ -126,6 +126,20 @@ Workers heartbeat while running; stale leases become interrupted and require
 re-approval. A late worker cannot overwrite an attempt it no longer owns.
 Each completed attempt is archived before a retry replaces the current projection.
 
+Cancellation checks stay at 0.5-second intervals. Running-job leases and worker
+registrations renew every 5 seconds; unchanged live output is not rewritten.
+Changed live projections are flushed at most once per second, with a final
+flush before completion. Idle queue checks back off to at most 2 seconds and
+are read-only between maintenance passes. Registration pruning runs hourly.
+
+SSH capture reads the most recent 4,096 history rows rather than the entire
+tmux history, with bounded byte retention. Overlapping scrolling lines are not
+replayed. The initial capture is consumed immediately, including a command
+that already finished; exit markers are checked independently of the retained
+output cap. If the command boundary or capture overlap is lost, further output
+without trusted context is withheld and the retained prefix carries an explicit
+incomplete-capture notice. Completion and cancellation monitoring continue.
+
 A zero exit is generally completed. ZAP baseline exits 1 and 2 mean
 completed-with-findings; other nonzero results are failures unless a cancellation,
 interruption or timeout state applies. A failed scan is not a clean target.
@@ -147,6 +161,17 @@ The live registry retains a bounded beginning of the raw stream privately so
 table headers remain available. Only complete redacted lines are public;
 unfinished/overlong lines are withheld. Completed execution storage follows
 the executor's output cap.
+
+Incoming chunks update only the private buffer. Public snapshots coalesce
+redaction until complete lines change, retaining the full table/private-key
+context. Metadata-only writes do not decrypt or reseal originals. Changed
+evidence still passes persistence-boundary protection; new known secrets can
+update a public projection without rewriting its unchanged original/hash.
+
+Catalog, execution-state, finding-list and report-history reads select only
+their required columns. Objective evaluation loads originals only for supported,
+relevant scanners. A workspace snapshot shares its evaluated objectives and
+execution metadata with the framework snapshot; no cross-request cache is used.
 
 Known recovered plan credentials use `$$loot:<id>$$` references. Executable
 operator-authored plan source is not a secret vault; use references rather
@@ -221,6 +246,8 @@ destructive cleanup.
 | Uploaded document | 5 MiB |
 | Command timeout | 360 seconds |
 | Captured stdout/stderr | 200,000 characters each after bounded byte retention |
+| SSH combined terminal output | 200,000 characters, plus truncation/capture notices |
+| SSH capture window | 4,096 history rows; at most 800,000 retained bytes |
 | Live raw buffer | 200,000 characters |
 | Plan length | 50 steps |
 | Primary CIDR target | 256 addresses |

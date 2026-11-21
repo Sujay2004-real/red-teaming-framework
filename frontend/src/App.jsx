@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
-import './interface.css'
+import './workspace.css'
 import { useAssessment } from './lib/useAssessment'
 import { useExecution } from './lib/useExecution'
 import { useRecommendations } from './lib/useRecommendations'
@@ -32,6 +32,12 @@ import ScenarioLibrary from './components/ScenarioLibrary'
 import WorkflowPanel from './components/WorkflowPanel'
 import TeamPanel from './components/TeamPanel'
 import Icon from './components/Icon'
+import WorkspaceChrome from './components/WorkspaceChrome'
+import WorkspaceWelcome from './components/WorkspaceWelcome'
+import CommandPalette from './components/CommandPalette'
+import { PAGE_DETAILS } from './lib/workspace'
+
+const PhoneDemo = lazy(() => import('./components/PhoneDemo'))
 
 // The single-page control center. App owns the shared state and the request
 // lifecycle; each panel in components/ renders one slice of it and receives
@@ -42,7 +48,10 @@ function App() {
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
   const [page, setPage] = useState('Assessments'), [tab, setTab] = useState('Overview')
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [presenting, setPresenting] = useState(false)
   const assessmentView = useRef(null)
+  const importView = useRef(null)
   const [rememberKey, setRememberKey] = useState(false)
   const [catalogPage, setCatalogPage] = useState(0), [catalogTotal, setCatalogTotal] = useState(0)
   const [reportedTotal, setReportedTotal] = useState(null)
@@ -280,6 +289,14 @@ function App() {
   })
   const togglePromptTarget = id => setPromptTargetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
   const savePlan = () => run('planner', async () => { const id = selected.id; await request(`/assessments/${id}/plan`, { method: 'PUT', body: JSON.stringify({ plan: draftPlan, plan_version: selected.plan_version }) }); await reloadAssessment(id, { discardDraft: true }); await refresh(); pushFeed(`Saved the edited plan for assessment #${id}.`); setNotice('Command plan saved and ready for individual approval.') })
+  const deleteStep = index => run('planner', async () => {
+    const id = selected.id
+    await request(`/assessments/${id}/steps/${index}`, { method: 'DELETE', body: JSON.stringify({ plan_version: selected.plan_version }) })
+    await reloadAssessment(id, { discardDraft: true })
+    await refresh()
+    pushFeed(`Deleted step ${index + 1} from the remaining work. Recorded evidence is retained.`)
+    setNotice('Step deleted. Continue with the remaining commands, or analyze results when this phase is ready.')
+  })
   // The assessment id is captured up front so switching assessments
   // mid-request cannot write one assessment's results into another. The command
   // is queued in the background (the request returns as soon as the job is
@@ -404,7 +421,7 @@ function App() {
   // Gauges and the Analyze gate read the *saved* plan. Reading the draft let a
   // local "enabled" toggle light up Analyze while the backend still expected
   // the step to run, and the request then failed with a 409.
-  const enabledSteps = useMemo(() => (selected?.plan || []).map((step, index) => ({ step, index })).filter(({ step }) => step.enabled !== false), [selected])
+  const enabledSteps = useMemo(() => (selected?.plan || []).map((step, index) => ({ step, index })).filter(({ step, index }) => step.enabled !== false && !selected?.framework_state?.removed_steps?.[index]), [selected])
   const completedSteps = useMemo(() => enabledSteps.filter(({ index }) => executionByStep.get(index)?.complete), [enabledSteps, executionByStep])
   // Analysis is gated on the CURRENT phase's steps only: earlier phases were
   // already analyzed, and later phases have not been drafted yet.
@@ -422,7 +439,8 @@ function App() {
   const planEditable = !selected?.scenario && !selected?.executions?.some(e => { const old = selected.plan?.[e.step_index], next = draftPlan[e.step_index]; return !next || ['tool', 'command', 'phase', 'enabled'].some(k => old?.[k] !== next?.[k]) })
   const planDirty = !!selected && !samePlan(draftPlan, selected.plan)
   const selectedTarget = useMemo(() => targets.find(t => t.id === selected?.target_id), [targets, selected])
-  const canAnalyze = !!selected && selected.framework_state?.control !== 'completed' && !planDirty && phaseSteps.length > 0 && phaseCompleted.length === phaseSteps.length
+  const phaseHasDeletedSteps = (selected?.plan || []).some((step, index) => (step.phase || 'recon') === currentPhase && selected?.framework_state?.removed_steps?.[index])
+  const canAnalyze = !!selected && selected.status !== 'running' && selected.framework_state?.control !== 'completed' && !planDirty && (phaseSteps.length > 0 || phaseHasDeletedSteps) && phaseCompleted.length === phaseSteps.length
   const canReport = selected?.status === 'analyzed' || selected?.status === 'reported'
 
   // The engagement phases the stepper visualises. Each phase reads only
@@ -436,7 +454,7 @@ function App() {
     const reported = selected?.status === 'reported'
     const plan = selected?.plan || []
     const phaseCount = p => plan.filter(step => (step.phase || 'recon') === p).length
-    const reconSteps = plan.map((step, index) => ({ step, index })).filter(({ step }) => (step.phase || 'recon') === 'recon' && step.enabled !== false)
+    const reconSteps = plan.map((step, index) => ({ step, index })).filter(({ step, index }) => (step.phase || 'recon') === 'recon' && step.enabled !== false && !selected?.framework_state?.removed_steps?.[index])
     const reconRecorded = reconSteps.filter(({ index }) => executionByStep.get(index)?.complete).length
     return engagementPhases(!!selectedTarget?.aggressive_lab).map(phase => {
       const { key, label, caption } = phase
@@ -584,9 +602,9 @@ function App() {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [planDirty])
-  const lock = () => { refreshVersion.current++; setOperatorKey(''); setApiKey(''); setKeyInput(''); setKeyError(''); setKeyPrompt(true); forgetAssessment(); setTargets([]); setAssessments([]); setCatalogTotal(0); setReportedTotal(null); setSettings({}); savedSettings.current = {}; setSshTest(null); setFeed([]) }
+  const lock = () => { refreshVersion.current++; setOperatorKey(''); setApiKey(''); setKeyInput(''); setKeyError(''); setKeyPrompt(true); setSearchOpen(false); setPresenting(false); forgetAssessment(); setTargets([]); setAssessments([]); setCatalogTotal(0); setReportedTotal(null); setSettings({}); savedSettings.current = {}; setSshTest(null); setFeed([]) }
   const navigateAssessment = async id => {
-    if (selected?.id === id) { setSidebarOpen(false); assessmentView.current?.focus(); return }
+    if (selected?.id === id) { setPage('Assessments'); setSidebarOpen(false); requestAnimationFrame(() => assessmentView.current?.focus()); return }
     if (planDirty && !window.confirm('Discard unsaved plan edits?')) return
     await openWorkspaceAssessment(id)
   }
@@ -600,26 +618,46 @@ function App() {
     if (opened) {
       setNextProposals(null); setPickedCandidates(new Set()); setReportUrl(''); setTab('Overview')
       setPage('Assessments')
+      setPresenting(false)
       setSidebarOpen(false)
       requestAnimationFrame(() => { assessmentView.current?.focus({ preventScroll: true }); assessmentView.current?.scrollIntoView({ block: 'start' }) })
     }
   }
+  const navigateWorkspace = name => { setPage(name); setPresenting(false); setSidebarOpen(false) }
+  const showImport = () => {
+    setPage('Assessments'); setTab('Overview'); setPresenting(false)
+    requestAnimationFrame(() => {
+      const panel = importView.current
+      const details = panel?.querySelector('details')
+      if (details) details.open = true
+      panel?.scrollIntoView({ block: 'start', behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+      panel?.querySelector('[role="button"]')?.focus({ preventScroll: true })
+    })
+  }
+  useEffect(() => {
+    if (!apiKey || keyPrompt) return
+    const shortcuts = event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setSearchOpen(open => !open) }
+      else if (event.key === 'Escape' && !searchOpen && presenting) setPresenting(false)
+    }
+    window.addEventListener('keydown', shortcuts)
+    return () => window.removeEventListener('keydown', shortcuts)
+  }, [apiKey, keyPrompt, searchOpen, presenting])
   const app = { request, run, pushFeed, busy, activeAgent, agentBusy, notice, setNotice }
 
   if (keyPrompt) return <ApiKeyGate keyInput={keyInput} setKeyInput={setKeyInput} onSave={saveApiKey} remember={rememberKey} setRemember={setRememberKey} error={keyError} busy={keyBusy} backendUp={backendUp} />
   if (loading) return <main className="loading-screen" role="status"><div className="loading-mark" aria-hidden="true" /><p>Loading control center…</p></main>
 
   return <AppContext.Provider value={app}>
-    <main>
-      <a className="skip-link" href="#workspace-content">Skip to workspace</a>
+    <WorkspaceChrome page={page} onNavigate={navigateWorkspace} backendUp={backendUp} executionMode={savedExecutionMode} apiKey={apiKey} onLock={lock} onSearch={() => setSearchOpen(true)} presenting={presenting} onTogglePresentation={() => setPresenting(value => !value)} canPresent={page === 'Assessments' && !!selected}>
       {busy && <div className="busy-bar" aria-hidden="true" />}
       {backendUp === false && <div className="offline-banner" role="status">Backend offline at <code>{API}</code>. Start the backend to resume your work.</div>}
-      <header><div className="brand"><span className="brand-mark"><Icon name="shield" /></span><div><span className="eyebrow">AUTHORIZED SECURITY ORCHESTRATION</span><h1>Red Team Control Center</h1><p>From authorized scope to evidence. Every command stays in your hands.</p></div></div><div className="header-actions"><span className={`health ${backendUp === true ? 'connected' : backendUp === false ? 'disconnected' : 'checking'}`} role="status"><i />{backendUp === true ? 'Backend connected' : backendUp === false ? 'Backend offline' : 'Checking connection'}</span><span className="access-label"><Icon name="lock" />{apiKey ? 'Operator access' : 'Workspace locked'}</span><button className="secondary compact" onClick={lock}><Icon name="lock" />Lock</button></div></header>
       {notice && <div className="notice workspace-notice" role="status"><span>{notice}</span><button aria-label="Dismiss notification" onClick={() => setNotice('')}><Icon name="close" /></button></div>}
-      <section className="stats" aria-label="Workspace totals"><div><Icon name="target" /><b>{targets.length}</b><span>Authorized targets</span></div><div><Icon name="planner" /><b>{catalogTotal}</b><span>Assessments</span></div><div><Icon name="reporter" /><b>{reportedTotal ?? '—'}</b><span>Reports completed</span></div><div><Icon name="analyst" /><b>{settings.provider_ready ? 'AI' : 'Local'}</b><span>{settings.provider_ready ? 'Provider configured' : 'Deterministic analyzer'}</span></div></section>
+      {(page !== 'Assessments' || !selected) && <div className="page-heading"><div><span className="eyebrow">{page === 'Phone demo' ? 'LIVE DEMONSTRATIONS' : 'CONTROL CENTER'}</span><h1>{PAGE_DETAILS[page].title}</h1><p>{PAGE_DETAILS[page].description}</p></div><span className="workspace-label"><span className="accent-dot" />Operator-led</span></div>}
+      {page === 'Assessments' && <section className="stats" aria-label="Workspace totals"><div><Icon name="target" /><b>{targets.length}</b><span>Authorized targets</span></div><div><Icon name="planner" /><b>{catalogTotal}</b><span>Assessments</span></div><div><Icon name="reporter" /><b>{reportedTotal ?? '—'}</b><span>Reports completed</span></div><div><Icon name="analyst" /><b>{settings.provider_ready ? 'AI' : 'Local'}</b><span>{settings.provider_ready ? 'Provider configured' : 'Deterministic analyzer'}</span></div></section>}
 
-      <nav className="workspace-nav" aria-label="Workspace">{['Assessments', 'Scenarios', 'Targets', 'Settings'].map(name => <button key={name} aria-current={page === name ? 'page' : undefined} className={page === name ? 'active' : 'secondary'} onClick={() => setPage(name)}><Icon name={name === 'Assessments' ? 'planner' : name === 'Targets' ? 'target' : 'settings'} />{name}</button>)}<span className="nav-context">{savedExecutionMode === 'kali_vm' ? 'Kali VM engine' : 'Local execution engine'}<span>Human approval required</span></span></nav>
-      {page === 'Scenarios' && <div className="settings-layout" id="workspace-content" tabIndex={-1}><ScenarioLibrary targets={targets} onCreated={async id => { await refresh(); await openWorkspaceAssessment(id) }} /></div>}
+      {page === 'Phone demo' && <div className="demo-page" id="workspace-content" tabIndex={-1}><Suspense fallback={<div className="panel loading-panel" role="status"><div className="loading-mark" />Loading phone demo…</div>}><PhoneDemo targets={targets} executionMode={savedExecutionMode} onTargetsChanged={refresh} onCreated={async id => { await refresh(); await openWorkspaceAssessment(id) }} confirmCreate={() => !planDirty || window.confirm('Discard unsaved plan edits and create a phone demo?')} /></Suspense></div>}
+      {page === 'Scenarios' && <div className="settings-layout" id="workspace-content" tabIndex={-1}><ScenarioLibrary targets={targets} onNavigateTargets={() => navigateWorkspace('Targets')} onCreated={async id => { await refresh(); await openWorkspaceAssessment(id) }} /></div>}
       {page === 'Settings' && <div className="settings-layout" id="workspace-content" tabIndex={-1}><ConfigurationPanel settings={settings} setSettings={value => { setSettings(value); setSshTest(null) }} savedProviderBaseUrl={savedProviderBaseUrl} sshTest={sshTest} onSave={saveSettings} onTestSsh={testSshConnection} /><TeamPanel /></div>}
       {page === 'Targets' && <div className="settings-layout targets-layout" id="workspace-content" tabIndex={-1}>
         <section className="target-inventory"><div className="panel-title"><div><span className="eyebrow">AUTHORIZED SCOPE</span><h2>Registered targets</h2></div><span className="tag">{targets.length} total</span></div><p className="muted">Review each target’s scope and rules before creating an assessment.</p>
@@ -629,20 +667,20 @@ function App() {
       </div>}
       {page === 'Assessments' && <div className="workspace">
         <button className="secondary workspace-switcher" aria-expanded={sidebarOpen} aria-controls="assessment-sidebar" onClick={() => setSidebarOpen(v => !v)}><Icon name="planner" /><span>{selected ? 'Switch or create an assessment' : 'Browse or create an assessment'}</span><Icon name="chevron" /></button>
-        <aside id="assessment-sidebar" className={sidebarOpen ? 'sidebar-open' : ''}>
+        <aside id="assessment-sidebar" className={`assessment-sidebar${sidebarOpen ? ' sidebar-open' : ''}`}>
           <AssessmentsPanel assessments={assessments} targets={targets} selected={selected} onOpen={navigateAssessment} onDelete={deleteAssessment} onReset={resetWorkspace} />
           {catalogTotal > 30 && <div className="pagination"><button className="secondary" disabled={!catalogPage} onClick={() => setCatalogPage(p => p - 1)}>Previous</button><span>{catalogPage + 1} / {Math.ceil(catalogTotal / 30)}</span><button className="secondary" disabled={(catalogPage + 1) * 30 >= catalogTotal} onClick={() => setCatalogPage(p => p + 1)}>Next</button></div>}
           <NewAssessmentPanel targets={targets} brief={brief} briefFilename={briefFilename} mode={assessmentMode} setMode={setAssessmentMode} assessment={assessment} setAssessment={setAssessment} requirementFile={requirementFile} setRequirementFile={setRequirementFile} promptTargetIds={promptTargetIds} togglePromptTarget={togglePromptTarget} promptText={promptText} setPromptText={setPromptText} onCreateFromLetter={event => startAssessment(event, createAssessment)} onCreateFromPrompt={event => startAssessment(event, createFromPrompt)} onNavigateTargets={() => setPage('Targets')} />
         </aside>
         <section className="main-column" id="workspace-content" ref={assessmentView} tabIndex={-1} aria-label="Assessment workspace">
-          {!selected && <section className="onboarding"><span className="eyebrow">YOUR ENGAGEMENT STARTS HERE</span><h2>Scope. Approve. Discover.</h2><p>Turn a client letter into a controlled assessment, with a clear trail from every command to its evidence.</p><div className="onboarding-steps"><span><Icon name="reader" />Import the scope</span><Icon name="arrow" /><span><Icon name="shield" />Review & approve</span><Icon name="arrow" /><span><Icon name="reporter" />Deliver the evidence</span></div></section>}
+          {!selected && <WorkspaceWelcome onImport={showImport} onScenarios={() => navigateWorkspace('Scenarios')} onPhoneDemo={() => navigateWorkspace('Phone demo')} />}
           {selected && <>
             <div className="assessment-heading panel"><div><span className="eyebrow">ASSESSMENT #{selected.id} · PLAN v{selected.plan_version}</span><h2>{selectedTarget?.name || 'Authorized assessment'}</h2><code className="assessment-address">{selectedTarget?.scope_domain_ip}</code><p>{selected.objective}</p></div><div className="assessment-meta"><span className={`status ${selected.status}`}>{selected.status.replaceAll('_', ' ')}</span><span className="muted">{PHASE_LABEL(currentPhase)}</span><span className="assessment-progress">{completedSteps.length}<small> / {enabledSteps.length} steps recorded</small></span><progress aria-label="Recorded command progress" value={completedSteps.length} max={enabledSteps.length || 1} /></div></div>
-            <nav className="assessment-tabs" aria-label="Assessment sections">{['Overview', 'Plan', 'Workflow', 'Campaign', 'Findings', 'Activity', 'Report'].filter(name => name !== 'Campaign' || selectedTarget?.aggressive_lab).map(name => <button key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : 'secondary'} onClick={() => setTab(name)}>{name}{name === 'Findings' ? ` (${selected.finding_count || 0})` : ''}</button>)}</nav>
+            <nav className="assessment-tabs" aria-label="Assessment sections">{['Overview', 'Plan', 'Workflow', 'Campaign', 'Findings', 'Activity', 'Report'].filter(name => name !== 'Campaign' || selectedTarget?.aggressive_lab).map(name => <button key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : 'secondary'} onClick={() => setTab(name)}><Icon name={{ Overview: 'activity', Plan: 'terminal', Workflow: 'layers', Campaign: 'exploiter', Findings: 'analyst', Activity: 'executor', Report: 'reporter' }[name]} />{name}{name === 'Findings' ? ` (${selected.finding_count || 0})` : ''}</button>)}</nav>
             {planDirty && <div className="notice" role="status">Unsaved plan changes{tab !== 'Plan' && <button className="secondary compact" onClick={savePlan} disabled={busy || !planEditable}>Save plan</button>}</div>}
             {runningStep !== null && <div className="run-banner" role="status"><Icon name="activity" />Step {runningStep + 1} {liveExec?.state || 'queued'} · {liveElapsed}s <button className="secondary compact" onClick={() => setTab('Plan')}>View output</button><button className="danger compact" onClick={cancelExecution} disabled={busy}>Cancel execution</button></div>}
             {tab === 'Overview' && <PhasePipeline selected={selected} selectedTarget={selectedTarget} phases={phases} nextDraftable={nextDraftable} currentPhase={currentPhase} nextProposals={nextProposals} pickedCandidates={pickedCandidates} setPickedCandidates={setPickedCandidates} planEditable={planEditable} onDraftPhase={draftPhase} onPropose={proposeNextSteps} onDismissProposals={() => { setNextProposals(null); setPickedCandidates(new Set()) }} onAddPicked={addPickedCandidates} canAnalyze={canAnalyze} canReport={canReport} planDirty={planDirty} running={runningStep !== null} onReviewPlan={() => setTab('Plan')} onAnalyze={analyze} onReport={() => setTab('Report')} />}
-            {tab === 'Plan' && <PlanEditor selected={selected} selectedTarget={selectedTarget} draftPlan={draftPlan} setDraftPlan={setDraftPlan} executionByStep={executionByStep} runningStep={runningStep} liveExec={liveExec} liveElapsed={liveElapsed} planLocked={planLocked} planEditable={planEditable} planDirty={planDirty} capabilities={capabilities} toolNames={toolNames} onSave={savePlan} onExecute={execute} />}
+            {tab === 'Plan' && <PlanEditor selected={selected} selectedTarget={selectedTarget} draftPlan={draftPlan} setDraftPlan={setDraftPlan} executionByStep={executionByStep} runningStep={runningStep} liveExec={liveExec} liveElapsed={liveElapsed} planLocked={planLocked} planEditable={planEditable} planDirty={planDirty} capabilities={capabilities} toolNames={toolNames} onSave={savePlan} onExecute={execute} onDelete={deleteStep} />}
             {tab === 'Report' && <AnalysisPanel selected={selected} currentPhase={currentPhase} phaseSteps={phaseSteps} phaseCompleted={phaseCompleted} planDirty={planDirty} canAnalyze={canAnalyze} canReport={canReport} reportUrl={reportUrl} onAnalyze={analyze} onReport={report} onDownloadReport={downloadReport} />}
             {tab === 'Workflow' && <WorkflowPanel key={selected.id} assessment={selected} onChanged={async () => { await reloadAssessment(selected.id); await refresh() }} onRetest={async id => { await refresh(); await openWorkspaceAssessment(id) }} onReviewPlan={() => setTab('Plan')} />}
             {tab === 'Campaign' && <CampaignPanel key={selected.id} assessmentId={selected.id} aggressive={!!selectedTarget?.aggressive_lab} onChanged={async () => { await reloadAssessment(selected.id); await refresh() }} />}
@@ -651,11 +689,12 @@ function App() {
             {tab === 'Report' && <ReportVersions assessmentId={selected.id} status={selected.status} revision={reportRevision} />}
             {(tab === 'Overview' || tab === 'Report') && <ObjectiveEvidence result={selected.objective_result} />}
           </>}
-          {(!selected || tab === 'Overview') && <LetterPanel collapsed={!!selected} brief={brief} briefFilename={briefFilename} targets={targets} onClear={() => { setBrief(null); setBriefFilename(''); setBriefText('') }} onImport={importBrief} onRegisterTarget={registerBriefTarget} onSetup={() => startAssessment(null, setupFromBrief)} rules={<><p>Review the letter’s exclusions and dates before registering targets.</p><ScopePolicy value={reviewedPolicy} onChange={setReviewedPolicy} /></>} />}
+          {(!selected || tab === 'Overview') && <div className="letter-container" ref={importView}><LetterPanel collapsed={!!selected} brief={brief} briefFilename={briefFilename} targets={targets} onClear={() => { setBrief(null); setBriefFilename(''); setBriefText('') }} onImport={importBrief} onRegisterTarget={registerBriefTarget} onSetup={() => startAssessment(null, setupFromBrief)} rules={<><p>Review the letter’s exclusions and dates before registering targets.</p><ScopePolicy value={reviewedPolicy} onChange={setReviewedPolicy} /></>} /></div>}
         </section>
       </div>}
-      <footer>For authorized laboratory environments only · Human approval required before every command</footer>
-    </main>
+      <footer><span>Red Team Control Center · Evidence-led, operator-driven.</span><span>Human approval before execution</span></footer>
+    </WorkspaceChrome>
+    {searchOpen && <CommandPalette assessments={assessments} targets={targets} onNavigate={navigateWorkspace} onAssessment={navigateAssessment} onClose={() => setSearchOpen(false)} />}
   </AppContext.Provider>
 }
 export default App

@@ -139,3 +139,58 @@ def test_report_cites_the_engagement(client, tmp_path):
     assert 'JuiceBox Retail Ltd' in html
     assert 'JB/SEC/2026/04' in html
     assert 'Payment provider sandbox' in html
+
+
+def test_generated_plan_rate_matches_the_target_at_proposal_and_execution(client):
+    target = client.post('/targets/', json={
+        'name': 'Phone service', 'scope_domain_ip': 'app:8765',
+        'authorized_scopes': ['app'], 'engagement_policy': {'max_rate': 10},
+    }).json()
+    created = client.post('/assessments/', json={
+        'target_id': target['id'], 'objective': 'Inspect the phone service',
+    })
+    assert created.status_code == 200
+    assessment = created.json()
+    commands = {step['tool']: step['command'] for step in assessment['plan']}
+    assert '--max-rate 10' in commands['nmap']
+    assert '-rl 10' in commands['nuclei']
+
+    # The follow-up planner must receive the same limit; otherwise it offers
+    # new rate-30 variants of scanner steps already in this rate-10 plan.
+    proposals = client.post(f"/assessments/{assessment['id']}/next-steps")
+    assert proposals.status_code == 200
+    assert proposals.json()['candidates'] == []
+
+    index = next(index for index, step in enumerate(assessment['plan'])
+                 if step['tool'] == 'nuclei')
+    result = {'stdout': '', 'stderr': '', 'return_code': 0, 'duration_ms': 5}
+    with patch('main.executor.execute_command', new=AsyncMock(return_value=result)) as execute:
+        executed = client.post(f"/assessments/{assessment['id']}/execute", json={
+            'step_index': index, 'approved': True,
+            'plan_version': assessment['plan_version'],
+        })
+    assert executed.status_code == 200
+    execute.assert_awaited_once()
+
+
+@pytest.mark.parametrize('rate', ['', '-rl 30', '-rate-limit=30', '-rl 30 -rl 10'])
+def test_execution_refuses_missing_or_excessive_engagement_rates(client, rate):
+    target = client.post('/targets/', json={
+        'name': 'Phone service', 'scope_domain_ip': 'http://app:8765/products',
+        'engagement_policy': {'max_rate': 10},
+    }).json()
+    assessment = client.post('/assessments/', json={
+        'target_id': target['id'], 'objective': 'Inspect the phone service',
+        'plan': [{'tool': 'nuclei',
+                  'command': f'nuclei -u http://app:8765/products -dr {rate}'}],
+    }).json()
+    with patch('main.executor.execute_command', new=AsyncMock()) as execute:
+        response = client.post(f"/assessments/{assessment['id']}/execute", json={
+            'step_index': 0, 'approved': True,
+        })
+    assert response.status_code == 403
+    assert '10 requests/second' in response.json()['detail']
+    assert 'use -rl 10' in response.json()['detail']
+    execute.assert_not_awaited()
+    fetched = client.get(f"/assessments/{assessment['id']}").json()
+    assert fetched['executions'] == []

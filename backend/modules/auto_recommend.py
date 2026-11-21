@@ -140,13 +140,13 @@ def run_autopilot_iteration(db, row, target):
             summary['drafted'] = {'phase': next_phase, 'steps': 0, 'note': _note(notes)}
 
     # 4. Say what the operator has to decide next, and stop when idling.
-    enabled = [index for index in api.phase_steps(row) if (row.plan or [])[index].get('enabled', True)]
+    enabled = api.enabled_phase_steps(row)
     executed = {execution.step_index for execution in finished}
     pending = sorted(set(enabled) - executed)
     if pending:
         summary['next_action'] = (f'approve and execute {len(pending)} step(s) in the '
                                   f'{row.current_phase} phase')
-    elif enabled and (row.current_phase or '') not in (row.analyzed_phases or []):
+    elif (enabled or set(api.phase_steps(row)) & api.framework.removed_indices(row)) and (row.current_phase or '') not in (row.analyzed_phases or []):
         summary['next_action'] = f'analyze the {row.current_phase} phase'
     elif not next_phase:
         summary['next_action'] = 'generate the report'

@@ -57,11 +57,17 @@ jobs:
           docker compose -f docker-compose.yml config >/dev/null
           docker compose -f docker-compose.prod.yml config >/dev/null
 
+      - name: Check Linux launcher syntax
+        run: bash -n scripts/start-linux.sh
+
       - name: Build backend API image
         run: docker build --target api -t redteam-api:ci ./backend
 
       - name: Build backend scanner image
         run: docker build --target scanner -t redteam-scanner:ci ./backend
+
+      - name: Verify Linux scanner runtime without an assessment target
+        run: docker run --rm -i redteam-scanner:ci python - < scripts/check_linux_runtime.py
 
       - name: Build production frontend image
         run: docker build -f frontend/Dockerfile.prod -t redteam-frontend:ci ./frontend

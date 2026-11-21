@@ -1,2 +1,6 @@
 # Preserve PDF byte offsets and compressed streams on every platform.
 *.pdf binary
+
+# Executable scripts must also survive a checkout with Windows autocrlf enabled.
+*.sh text eol=lf
+backend/zap_baseline_launcher.py text eol=lf

@@ -11,16 +11,17 @@ USER redteam
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-FROM api AS scanner
+FROM api AS scanner_dependencies
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nmap curl dnsutils traceroute whatweb sslscan sqlmap git wget unzip default-jre-headless \
-    hydra smbclient proxychains4 \
+    hydra smbclient proxychains4 openssh-client \
     && rm -rf /var/lib/apt/lists/*
 # Reviewed immutable source revisions. Runtime updates are disabled by policy.
 ARG EXPLOITDB_REVISION=150aef0e7c4757c9dff33016c8352671cdc9b454
 ARG NUCLEI_TEMPLATES_REVISION=8e200457539ad6a70d0d94cf816935688ea65478
 ARG NUCLEI_VERSION=3.11.1
+ARG TARGETARCH
 ARG NETEXEC_REVISION=89a698d93dfc101e7104d42523aac4765372cd7d
 ARG ENUM4LINUX_NG_REVISION=f34e7bb3bc2bcd10267a7257fb3658154434ccf4
 ARG ZAP_VERSION=2.17.0
@@ -32,7 +33,9 @@ RUN git init /opt/exploitdb && cd /opt/exploitdb \
     && git fetch --depth 1 origin ${EXPLOITDB_REVISION} && git checkout FETCH_HEAD \
     && ln -s /opt/exploitdb/searchsploit /usr/local/bin/searchsploit \
     && rm -rf /opt/exploitdb/.git
-RUN wget -q https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_amd64.zip -O /tmp/nuclei.zip \
+RUN arch="${TARGETARCH:-$(dpkg --print-architecture)}" \
+    && case "$arch" in amd64|arm64) ;; *) echo "Unsupported scanner architecture: $arch" >&2; exit 1 ;; esac \
+    && wget -q https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${arch}.zip -O /tmp/nuclei.zip \
     && unzip /tmp/nuclei.zip nuclei -d /usr/local/bin && rm /tmp/nuclei.zip \
     && git init /home/redteam/nuclei-templates && cd /home/redteam/nuclei-templates \
     && git remote add origin https://github.com/projectdiscovery/nuclei-templates.git \
@@ -41,10 +44,16 @@ RUN wget -q https://github.com/projectdiscovery/nuclei/releases/download/v${NUCL
 RUN wget -q https://github.com/zaproxy/zaproxy/releases/download/v${ZAP_VERSION}/ZAP_${ZAP_VERSION}_Linux.tar.gz -O /tmp/zap.tar.gz \
     && tar -xzf /tmp/zap.tar.gz -C /opt && rm /tmp/zap.tar.gz \
     && ln -s /opt/ZAP_${ZAP_VERSION}/zap.sh /usr/local/bin/zap.sh \
-    && wget -q https://raw.githubusercontent.com/zaproxy/zaproxy/${ZAP_REVISION}/docker/zap_common.py -O /usr/local/bin/zap_common.py \
-    && wget -q https://raw.githubusercontent.com/zaproxy/zaproxy/${ZAP_REVISION}/docker/zap-baseline.py -O /usr/local/bin/zap-baseline.py \
-    && chmod +x /usr/local/bin/zap-baseline.py \
+    && mkdir -p /opt/redteam-zap \
+    && wget -q https://raw.githubusercontent.com/zaproxy/zaproxy/${ZAP_REVISION}/docker/zap_common.py -O /opt/redteam-zap/zap_common.py \
+    && wget -q https://raw.githubusercontent.com/zaproxy/zaproxy/${ZAP_REVISION}/docker/zap-baseline.py -O /opt/redteam-zap/zap-baseline.py \
+    && ln -s /opt/ZAP_${ZAP_VERSION} /zap \
+    && ln -s /opt/ZAP_${ZAP_VERSION}/zap.sh /opt/ZAP_${ZAP_VERSION}/zap-x.sh \
     && pip install --no-cache-dir setuptools==69.5.1 zaproxy==0.6.0 pyyaml==6.0.2
+# The packaged baseline expects /zap/zap-x.sh. Each run also needs a writable,
+# independent home for its automation plan, status file and Java configuration.
+COPY zap_baseline_launcher.py /usr/local/bin/zap-baseline.py
+RUN chmod +x /usr/local/bin/zap-baseline.py
 RUN printf '{"nuclei":"%s","templates_revision":"%s","exploitdb_revision":"%s","netexec_revision":"%s","enum4linux_ng_revision":"%s","zap":"%s"}\n' "$NUCLEI_VERSION" "$NUCLEI_TEMPLATES_REVISION" "$EXPLOITDB_REVISION" "$NETEXEC_REVISION" "$ENUM4LINUX_NG_REVISION" "$ZAP_VERSION" > /opt/tool-versions.json
 # Campaign tooling for the post-compromise kill chain. Every one is lab_only in
 # the policy engine, so installing them here cannot widen what a production
@@ -64,4 +73,17 @@ RUN apt-get update \
         /opt/enum4linux-ng \
     && apt-get purge -y --auto-remove build-essential \
     && rm -rf /var/lib/apt/lists/* /opt/enum4linux-ng/.git
+USER redteam
+
+# NetExec's reviewed revision requires older cryptography/requests releases than
+# the API. Preserve its installed dependency tree in a private environment,
+# then restore the API's exact pinned packages. Tool wrappers use the private
+# interpreter and keep the logical impacket-* names the command policy accepts.
+FROM scanner_dependencies AS scanner
+USER root
+COPY scanner_tool_isolation.py /opt/redteam-scanner/scanner_tool_isolation.py
+RUN python /opt/redteam-scanner/scanner_tool_isolation.py
+COPY --from=api /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
+RUN pip install --no-cache-dir setuptools==69.5.1 zaproxy==0.6.0 pyyaml==6.0.2 \
+    && python -m pip check
 USER redteam

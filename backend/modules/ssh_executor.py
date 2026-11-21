@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from collections import deque
 import contextlib
 import hashlib
 import re
@@ -13,7 +14,7 @@ import hmac
 import io
 import socket
 
-from modules.executor import EXECUTION_TIMEOUT_SECONDS, live_registry
+from modules.executor import EXECUTION_TIMEOUT_SECONDS, MAX_OUTPUT_BYTES, MAX_OUTPUT_CHARS, READ_CHUNK_BYTES, live_registry
 
 # The tmux session every VM-mode command is typed into. The operator attaches
 # the Kali VM's console to it once (`tmux attach -t redteam`) and the audience
@@ -24,6 +25,9 @@ TMUX_SESSION = 'redteam'
 # attached terminal may shrink it, but capture-pane -J joins wrapped lines back.
 TMUX_WIDTH, TMUX_HEIGHT = 220, 50
 TMUX_HISTORY_LIMIT = 100000
+# Read a recent window, not the entire history of every previous command.
+TMUX_CAPTURE_LINES = 4096
+MAX_CAPTURE_BYTES = MAX_OUTPUT_BYTES
 # How often the pane is re-captured while a command runs. Fast enough for the
 # live terminal to feel streaming-slow commands (nmap -stats ticks), slow
 # enough that SSH exec overhead stays invisible.
@@ -58,9 +62,34 @@ def _fingerprint(key):
     return 'SHA256:' + base64.b64encode(digest).decode('ascii').rstrip('=')
 
 
+class _PaneCapture(str):
+    def __new__(cls, text, truncated=False):
+        value = super().__new__(cls, text)
+        value.truncated = truncated
+        return value
+
+
 def _pane_text(client):
-    """Capture the session's active pane: full scrollback, wrapped lines joined."""
-    return _exec(client, f'tmux capture-pane -p -J -t {shlex.quote(TMUX_SESSION)} -S -')
+    """Read a bounded recent pane window, keeping its tail and exit marker."""
+    _, stdout, _ = client.exec_command(
+        f'tmux capture-pane -p -J -t {shlex.quote(TMUX_SESSION)} -S -{TMUX_CAPTURE_LINES}',
+        timeout=CONNECT_TIMEOUT_SECONDS)
+    chunks, retained, truncated = deque(), 0, False
+    try:
+        while chunk := stdout.read(READ_CHUNK_BYTES):
+            chunks.append(chunk)
+            retained += len(chunk)
+            while retained > MAX_CAPTURE_BYTES:
+                truncated = True
+                excess = retained - MAX_CAPTURE_BYTES
+                first = chunks.popleft()
+                removed = min(excess, len(first))
+                retained -= removed
+                if removed < len(first):
+                    chunks.appendleft(first[removed:])
+        return _PaneCapture(b''.join(chunks).decode('utf-8', errors='ignore'), truncated)
+    finally:
+        stdout.channel.close()
 
 
 def _send_line(client, text):
@@ -139,37 +168,99 @@ def _trim_transcript(captured, token, command):
     """
     lines = captured.splitlines()
     start = 0
-    for index, line in enumerate(lines):
-        if command in line:
-            start = index + 1
-            break
+    typed_echo = f'echo "{_marker_for(token)}'
+    if command:
+        # The same command may already exist in the pane's history. Its unique
+        # combined exit-marker echo identifies this run, not the first match.
+        combined = [index for index, line in enumerate(lines) if command in line and typed_echo in line]
+        matches = combined or [index for index, line in enumerate(lines) if command in line]
+        if matches:
+            start = matches[-1] + 1
     end = len(lines)
     for index, line in enumerate(lines[start:], start):
         if re.match(rf'^{re.escape(_marker_for(token))}:-?\d+\s*$', line):
             end = index
             break
-    typed_echo = f'echo "{_marker_for(token)}'
     body = [line for line in lines[start:end] if typed_echo not in line]
     return '\n'.join(body).rstrip()
 
 
-def _recapture(client, captured, chunks):
+def _pane_delta(captured, fresh):
+    """Find appended/scrolling lines without replaying overlapping history."""
+    if fresh == captured:
+        return ''
+    if fresh.startswith(captured):
+        return fresh[len(captured):]
+    old_lines, new_lines = captured.splitlines(keepends=True), fresh.splitlines(keepends=True)
+    if not new_lines:
+        return ''
+    # KMP on lines finds the longest old-suffix/new-prefix overlap in linear
+    # time, even when a scanner repeats the same progress line many times.
+    prefix = [0] * len(new_lines)
+    matched = 0
+    for index in range(1, len(new_lines)):
+        while matched and new_lines[index] != new_lines[matched]:
+            matched = prefix[matched - 1]
+        if new_lines[index] == new_lines[matched]:
+            matched += 1
+        prefix[index] = matched
+    matched = 0
+    for line in old_lines:
+        while matched and (matched == len(new_lines) or line != new_lines[matched]):
+            matched = prefix[matched - 1]
+        if line == new_lines[matched]:
+            matched += 1
+    if matched:
+        return ''.join(new_lines[matched:])
+    # A screen redraw can change the final rows without changing the prefix.
+    common = 0
+    for old, new in zip(old_lines, new_lines):
+        if old != new:
+            break
+        common += 1
+    return ''.join(new_lines[common:])
+
+
+def _recapture(client, captured, chunks=None):
     """Capture the pane and emit the text that appeared since the last poll.
 
     Returns (new_capture, fresh_text); the fresh text is also appended to
-    chunks. The pane is append-only until the scrollback limit drops lines
-    off the top; when the old capture stops being a prefix, take the whole
-    new capture instead of losing the seam.
+    chunks when supplied. Scrolling overlaps are emitted only once; a wholly
+    discontinuous capture returns the available window for explicit disclosure.
     """
     fresh = _pane_text(client)
-    delta = ''
-    if fresh.startswith(captured) and len(fresh) > len(captured):
-        delta = fresh[len(captured):]
-    elif fresh != captured:
-        delta = fresh
-    if delta:
+    delta = _pane_delta(captured, fresh)
+    if delta and chunks is not None:
         chunks.append(delta)
     return fresh, delta
+
+
+class _TranscriptBuffer:
+    """Retain the beginning of this command's output, independently of polling."""
+    def __init__(self):
+        self.chunks = []
+        self.retained = 0
+        self.truncated = False
+        self.capture_gap = False
+
+    def append(self, text):
+        remaining = MAX_OUTPUT_CHARS - self.retained
+        part = text[:remaining]
+        if len(text) > remaining:
+            self.truncated = True
+        if part:
+            self.chunks.append(part)
+            self.retained += len(part)
+        return part
+
+    def text(self):
+        text = ''.join(self.chunks).rstrip()
+        notices = []
+        if self.truncated:
+            notices.append('[stdout truncated]')
+        if self.capture_gap:
+            notices.append('[SSH capture window changed or was truncated; some output is unavailable.]')
+        return '\n'.join(([text] if text else []) + notices)
 
 
 def _interrupt(client):
@@ -183,12 +274,15 @@ def _run_blocking(client, command, token, stop, execution_id=None):
     Runs in a worker thread via asyncio.to_thread and never raises - its
     result may be discarded if the request was cancelled, so it owns its own
     error handling and always leaves the pane interrupted or idle. Every
-    fresh chunk is mirrored into the live registry (a GIL-atomic dict update,
-    the same data the async executor appends from the loop thread) so the UI
-    terminal streams while the command runs. Returns
-    (transcript, return_code, timed_out).
+    retained tool-output chunk is mirrored into the live registry. Marker
+    detection uses the latest capture, never the truncated output buffer.
+    Returns (bounded_stdout, return_code, timed_out).
     """
+    output = _TranscriptBuffer()
+    timed_out = False
     try:
+        if stop.is_set():
+            return '', -1, False
         started = time.perf_counter()
         # Command and exit marker in ONE typed line: the shell reads $? the
         # instant the command finishes, within the same input line, so the
@@ -201,15 +295,46 @@ def _run_blocking(client, command, token, stop, execution_id=None):
         _send_line(client, f'{safe_command}; echo "{_marker_for(token)}:$?"')
 
         captured = _pane_text(client)
-        chunks = []
-        return_code = None
-        timed_out = False
+        echo = f'echo "{_marker_for(token)}:$?"'
+        boundary_seen = echo in captured
+        return_code = _exit_code(captured, token)
+
+        def retain(body):
+            if body and not output.capture_gap:
+                retained = output.append(body + '\n')
+                if retained and execution_id is not None:
+                    live_registry.append(execution_id, retained)
+
+        if boundary_seen:
+            retain(_trim_transcript(captured, token, safe_command))
+        elif return_code is not None:
+            # A very fast, very chatty command may scroll its input echo out
+            # before the first capture. Do not attribute old pane history to it.
+            output.capture_gap = True
+        elif getattr(captured, 'truncated', False):
+            output.capture_gap = True
 
         def poll():
-            nonlocal captured
-            captured, delta = _recapture(client, captured, chunks)
-            if delta and execution_id is not None:
-                live_registry.append(execution_id, delta)
+            nonlocal captured, boundary_seen, return_code
+            previous = captured
+            captured, delta = _recapture(client, captured)
+            return_code = _exit_code(captured, token)
+            if not boundary_seen:
+                if echo in captured:
+                    boundary_seen = True
+                    # Seeing the unique input boundary recovers a contiguous
+                    # current-command transcript, even if old history was cut.
+                    output.capture_gap = False
+                    retain(_trim_transcript(captured, token, safe_command))
+                elif return_code is not None:
+                    output.capture_gap = True
+            elif delta:
+                output.capture_gap |= bool(previous and delta == captured)
+                # Once a seam is lost, its first row may be a partial secret
+                # or a private-key continuation without its header. Keep the
+                # trusted prefix, withhold further output, and still monitor
+                # the newest capture for completion/cancellation.
+                retain(_trim_transcript(delta, token, None))
 
         while return_code is None:
             interrupted = stop.is_set()
@@ -224,14 +349,13 @@ def _run_blocking(client, command, token, stop, execution_id=None):
                 while return_code is None and time.perf_counter() < deadline:
                     time.sleep(0.3)
                     poll()
-                    return_code = _exit_code(''.join(chunks), token)
                 break
             time.sleep(POLL_INTERVAL_SECONDS)
             poll()
-            return_code = _exit_code(''.join(chunks), token)
-        return ''.join(chunks), return_code if return_code is not None else -1, timed_out
+        return output.text(), return_code if return_code is not None else -1, timed_out
     except Exception:
-        return '', -1, False
+        _interrupt(client)
+        return output.text(), -1, timed_out
 
 
 class SshExecutor:
@@ -357,7 +481,9 @@ class SshExecutor:
             if timed_out:
                 stderr = (f'Execution timed out after {EXECUTION_TIMEOUT_SECONDS} seconds; '
                           'output below is partial. The command was interrupted with Ctrl-C in the VM.')
-            stdout = strip_ansi(_trim_transcript(transcript, token, command_to_run))
+            elif return_code == -1:
+                stderr = 'SSH output capture ended before an exit status was recorded; output is partial.'
+            stdout = strip_ansi(transcript)
             return {
                 'tool': tool, 'command': command, 'stdout': stdout, 'stderr': stderr,
                 'return_code': return_code, 'duration_ms': elapsed(), 'execution_host': attestation,

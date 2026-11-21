@@ -19,6 +19,14 @@ Suites cover policy, scope, jobs, cancellation, migrations, evidence protection,
 reports, scenarios, credentials and worker leases. For custom scripts, use an
 isolated database and secret key.
 
+`backend/tests/test_runtime_optimizations.py` checks read-only idle polling,
+heartbeat frequency, conditional ownership, changed-output persistence,
+unchanged ciphertext reuse, contextual live redaction and lightweight queries.
+`backend/tests/test_ssh_executor.py` also checks fast-command capture, scrolling
+deduplication, bounded output, markers beyond the output cap and safe handling
+of missing capture context. These use synthetic data and counted operations,
+not timing-sensitive speed assertions or a live SSH/scanner connection.
+
 ## Frontend
 
 Test sources live in `frontend/tests/components/` and `frontend/tests/lib/`.

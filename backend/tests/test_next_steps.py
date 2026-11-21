@@ -316,3 +316,26 @@ def test_tool_output_is_sanitised_and_confined_to_an_untrusted_block():
     # from anything the model read.
     assert candidates == []
     assert refused and 'outside the authorized scope' in refused[0]['reason']
+
+
+def test_fallback_proposals_use_the_engagement_rate():
+    candidates, _, source, _ = propose(
+        target_address='http://app:8765/products',
+        authorized_scopes=['http://app:8765/products'], max_rate=10)
+    assert source == 'deterministic-fallback'
+    nuclei = next(candidate for candidate in candidates if candidate['tool'] == 'nuclei')
+    assert '-rl 10' in nuclei['command']
+
+
+def test_ai_proposals_cannot_exceed_the_engagement_rate():
+    response = provider_response([
+        {'tool': 'nuclei', 'command': 'nuclei -u http://app:20128 -dr -rl 30',
+         'reason': 'Template checks'},
+    ])
+    with patch('modules.next_steps.requests.post', return_value=response) as post:
+        candidates, refused, _, _ = propose(**PROVIDER, max_rate=10)
+    assert candidates == []
+    assert '10 requests/second' in refused[0]['reason']
+    assert 'use -rl 10' in refused[0]['reason']
+    prompt = post.call_args.kwargs['json']['messages'][0]['content']
+    assert 'nmap --max-rate 10 and nuclei -rl 10' in prompt

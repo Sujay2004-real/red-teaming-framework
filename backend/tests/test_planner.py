@@ -1,6 +1,7 @@
 import json
 from unittest.mock import Mock, patch
 
+import pytest
 from requests.exceptions import RequestException
 
 from modules.planner import PlannerAgent
@@ -187,3 +188,55 @@ def test_secondary_authorized_scopes_survive_policy_review():
     assert source == 'ai-filtered'
     assert plan[0]['command'] == 'nmap -sV 172.18.0.7'
     assert plan[0]['capability'] == 'network_discovery'
+
+
+@pytest.mark.parametrize('target', ['app:8765', '192.0.2.0/28'])
+def test_default_scanners_use_the_reviewed_engagement_rate(target):
+    plan = PlannerAgent().default_plan(target, max_rate=10)
+    scopes = ['app'] if target.startswith('app:') else [target]
+    for step in plan:
+        if step['tool'] == 'nmap':
+            assert '--max-rate 10' in step['command']
+        elif step['tool'] == 'nuclei':
+            assert '-rl 10' in step['command']
+        valid, reason, _ = PolicyEngine().validate_command(
+            step['command'], scopes, expected_tool=step['tool'])
+        assert valid, reason
+
+
+@pytest.mark.parametrize('rate', ['', '-rl 30', '-rate-limit=30', '-rl 30 -rl 10'])
+def test_ai_scanner_rate_must_fit_the_reviewed_engagement(rate):
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        'choices': [{'message': {'content': json.dumps([
+            {'tool': 'nuclei', 'command': f'nuclei -u http://app:8765/products -dr {rate}'},
+        ])}}],
+    }
+    with patch('modules.planner.requests.post', return_value=response) as post:
+        plan, source = PlannerAgent().generate_plan(
+            'http://app:8765/products', 'Inspect', **PROVIDER,
+            policy_engine=PolicyEngine(), max_rate=10)
+
+    assert source == 'default-policy-rejected'
+    nuclei = next(step for step in plan if step['tool'] == 'nuclei')
+    assert '-rl 10' in nuclei['command']
+    prompt = post.call_args.kwargs['json']['messages'][0]['content']
+    assert 'nmap --max-rate 10 and nuclei -rl 10' in prompt
+
+
+def test_ai_scanner_may_keep_a_rate_lower_than_the_engagement_limit():
+    command = 'nuclei -u http://app:8765/products -dr -rate-limit=5'
+    response = Mock()
+    response.raise_for_status.return_value = None
+    response.json.return_value = {
+        'choices': [{'message': {'content': json.dumps([
+            {'tool': 'nuclei', 'command': command},
+        ])}}],
+    }
+    with patch('modules.planner.requests.post', return_value=response):
+        plan, source = PlannerAgent().generate_plan(
+            'http://app:8765/products', 'Inspect', **PROVIDER,
+            policy_engine=PolicyEngine(), max_rate=10)
+    assert source == 'ai-filtered'
+    assert plan[0]['command'] == command

@@ -2,7 +2,9 @@
 import asyncio
 import logging
 import os
+import time
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 
 from fastapi.encoders import jsonable_encoder
@@ -18,6 +20,19 @@ from modules import worker_resources
 logger = logging.getLogger(__name__)
 WORKER_ID = uuid.uuid4().hex
 MAX_JOBS = max(1, min(8, int(os.getenv('MAX_CONCURRENT_EXECUTIONS', '2'))))
+CANCEL_POLL_SECONDS = 0.5
+LIVE_FLUSH_INTERVAL_SECONDS = 1.0
+HEARTBEAT_INTERVAL_SECONDS = 5.0
+IDLE_POLL_MAX_SECONDS = 2.0
+WORKER_PRUNE_INTERVAL_SECONDS = 3600.0
+
+
+@dataclass
+class ExecutionProgress:
+    """A worker's last published projection; never retains raw output."""
+    output: str = ''
+    cursor: int = 0
+    next_output_at: float = 0.0
 
 
 def archive_attempt(db, execution):
@@ -32,18 +47,40 @@ def archive_attempt(db, execution):
                             snapshot=jsonable_encoder({name: getattr(execution, name) for name in fields})))
 
 
-def _tick(sessions, execution_id):
+def _tick(sessions, execution_id, progress=None, *, force=False):
+    """Check cancellation cheaply; publish changed output and renew due leases."""
+    progress = progress or ExecutionProgress()
     with sessions() as db:
-        row = db.get(ToolExecution, execution_id)
+        row = db.query(ToolExecution.assessment_id, ToolExecution.state, ToolExecution.worker_id,
+                       ToolExecution.cancel_requested, ToolExecution.heartbeat_at).filter_by(id=execution_id).first()
         if not row or row.state != 'running' or row.worker_id != WORKER_ID:
             return True
-        snapshot = live_registry.snapshot(execution_id)
-        if snapshot:
-            row.live_output, row.output_cursor = snapshot['output'], snapshot['cursor']
-        row.heartbeat_at = utcnow()
-        worker_resources.renew(db, WORKER_ID, execution_id)
         cancel = bool(row.cancel_requested)
+        updates = {}
+        now = utcnow()
+        heartbeat_due = row.heartbeat_at is None or (now - row.heartbeat_at).total_seconds() >= HEARTBEAT_INTERVAL_SECONDS
+        if heartbeat_due:
+            updates['heartbeat_at'] = now
+        snapshot = None
+        if force or time.monotonic() >= progress.next_output_at:
+            snapshot = live_registry.snapshot(execution_id)
+            progress.next_output_at = time.monotonic() + LIVE_FLUSH_INTERVAL_SECONDS
+            if snapshot and (snapshot['output'], snapshot['cursor']) != (progress.output, progress.cursor):
+                # The registry is already redacted. Keep explicit protection at
+                # this bulk-write boundary, including any newly known values.
+                public = redact(snapshot['output'], known_secrets(db, row.assessment_id))
+                updates.update(live_output=public, output_cursor=len(public))
+        if not updates:
+            return cancel
+        owned = db.query(ToolExecution).filter_by(id=execution_id, state='running', worker_id=WORKER_ID,
+                                                 return_code=None).update(updates, synchronize_session=False)
+        if not owned:
+            return True
+        if heartbeat_due:
+            worker_resources.renew(db, WORKER_ID, execution_id)
         db.commit()
+        if snapshot and 'live_output' in updates:
+            progress.output, progress.cursor = snapshot['output'], snapshot['cursor']
         return cancel
 
 
@@ -87,6 +124,7 @@ async def run_execution(execution_id, sessions=None):
         else:
             result = None
     live_registry.start(execution_id, redact(masked_command, secrets), secrets=secrets)
+    progress = ExecutionProgress()
     process_task = None
     final_state = ''
     try:
@@ -94,8 +132,8 @@ async def run_execution(execution_id, sessions=None):
             process_task = asyncio.create_task(api.executor.execute_command(tool, command, proxy,
                                                                            execution_id=execution_id, remote=remote))
             while not process_task.done():
-                await asyncio.wait({process_task}, timeout=.5)
-                if await asyncio.to_thread(_tick, sessions, execution_id):
+                await asyncio.wait({process_task}, timeout=CANCEL_POLL_SECONDS)
+                if await asyncio.to_thread(_tick, sessions, execution_id, progress):
                     final_state = 'cancelled'
                     process_task.cancel()
                     break
@@ -117,7 +155,7 @@ async def run_execution(execution_id, sessions=None):
         logger.exception('execution_failed', extra={'execution_id': execution_id})
         result = {'stdout': '', 'stderr': 'Execution worker failed; see the server log.', 'return_code': -1, 'duration_ms': 0}
     finally:
-        await asyncio.to_thread(_tick, sessions, execution_id)
+        await asyncio.to_thread(_tick, sessions, execution_id, progress, force=True)
         live_registry.finish(execution_id)
     with sessions() as db:
         assessment = db.get(Assessment, assessment_id)
@@ -175,20 +213,32 @@ class JobRunner:
         return task
 
     async def poll(self, sessions=SessionLocal):
+        next_maintenance = next_prune = 0.0
+        idle_delay = CANCEL_POLL_SECONDS
         while True:
+            now = time.monotonic()
+            maintenance = now >= next_maintenance
+            prune = now >= next_prune
+            capacity = max(0, MAX_JOBS - len(self.tasks))
             try:
-                ids = await asyncio.to_thread(pending_jobs, sessions, max(0, MAX_JOBS - len(self.tasks)))
+                ids = await asyncio.to_thread(pending_jobs, sessions, capacity, maintenance=maintenance,
+                                             prune=prune) if capacity or maintenance else []
             except Exception:
                 logger.exception('queue_poll_failed')
                 await asyncio.sleep(2)
                 continue
-            heartbeat = os.getenv('WORKER_HEARTBEAT_FILE')
-            if heartbeat:
-                from pathlib import Path
-                Path(heartbeat).touch()
+            if maintenance:
+                next_maintenance = now + HEARTBEAT_INTERVAL_SECONDS
+                if prune:
+                    next_prune = now + WORKER_PRUNE_INTERVAL_SECONDS
+                heartbeat = os.getenv('WORKER_HEARTBEAT_FILE')
+                if heartbeat:
+                    from pathlib import Path
+                    Path(heartbeat).touch()
             for execution_id in ids:
                 self.submit(execution_id, sessions)
-            await asyncio.sleep(.5)
+            idle_delay = CANCEL_POLL_SECONDS if ids or self.tasks else min(IDLE_POLL_MAX_SECONDS, idle_delay * 2)
+            await asyncio.sleep(idle_delay)
 
     async def start(self, sessions=SessionLocal):
         self.loop_task = asyncio.create_task(self.poll(sessions))
@@ -204,22 +254,25 @@ class JobRunner:
 job_runner = JobRunner()
 
 
-def pending_jobs(sessions, capacity):
+def pending_jobs(sessions, capacity, *, maintenance=True, prune=True):
     """Recover dead leases; late workers cannot overwrite the interrupted attempt."""
     import main as api
     with sessions() as db:
-        worker_resources.heartbeat(db, WORKER_ID)
-        expired = or_(ToolExecution.heartbeat_at < utcnow() - timedelta(seconds=60), ToolExecution.heartbeat_at.is_(None))
-        stale = db.query(ToolExecution).filter(ToolExecution.state == 'running', expired).all()
-        for row in stale:
-            claimed = db.query(ToolExecution).filter(ToolExecution.id == row.id, ToolExecution.state == 'running', expired).update(
-                {'state': 'interrupted', 'return_code': -1, 'stderr': 'Worker heartbeat expired; explicit re-approval is required.'}, synchronize_session=False)
-            if claimed:
-                db.refresh(row)
-                archive_attempt(db, row)
-                assessment = db.get(Assessment, row.assessment_id)
-                if assessment:
-                    api.refresh_assessment_status(db, assessment)
-        db.commit()
-        return [row.id for row in db.query(ToolExecution).filter_by(state='queued', return_code=None)
-                .order_by(ToolExecution.id).limit(capacity).all()]
+        if maintenance:
+            worker_resources.heartbeat(db, WORKER_ID, prune=prune)
+            expired = or_(ToolExecution.heartbeat_at < utcnow() - timedelta(seconds=60), ToolExecution.heartbeat_at.is_(None))
+            stale = db.query(ToolExecution).filter(ToolExecution.state == 'running', expired).all()
+            for row in stale:
+                claimed = db.query(ToolExecution).filter(ToolExecution.id == row.id, ToolExecution.state == 'running', expired).update(
+                    {'state': 'interrupted', 'return_code': -1, 'stderr': 'Worker heartbeat expired; explicit re-approval is required.'}, synchronize_session=False)
+                if claimed:
+                    db.refresh(row)
+                    archive_attempt(db, row)
+                    assessment = db.get(Assessment, row.assessment_id)
+                    if assessment:
+                        api.refresh_assessment_status(db, assessment)
+            db.commit()
+        if capacity <= 0:
+            return []
+        return [row.id for row in db.query(ToolExecution.id).filter_by(state='queued', return_code=None, cancel_requested=False)
+                 .order_by(ToolExecution.id).limit(capacity).all()]

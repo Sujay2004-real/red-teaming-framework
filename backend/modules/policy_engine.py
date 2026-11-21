@@ -349,10 +349,9 @@ class PolicyEngine:
                     # sends no attack payloads), so it sits in the recon
                     # capability beside curl/whatweb, not with the exploit
                     # tools. The flag surface is kept deliberately tiny.
-                    # Absent by design: -a enables ACTIVE scanning (attack
-                    # payloads - that is exploitation-grade and belongs behind
-                    # the letter's authorization, which this spec can never
-                    # grant); -c/-i/-n load rule/context CONFIG FILES; -u
+                    # Absent by design: -a enables alpha PASSIVE rules, which
+                    # are outside this reviewed rule set; -c/-n load rule/context
+                    # CONFIG FILES; -i changes the default alert level; -u
                     # fetches a remote config; -z passes arbitrary options
                     # straight to the ZAP daemon (an escape hatch around this
                     # whole table); -U drives authenticated scanning with

@@ -15,6 +15,33 @@ PLANNING_RULES = (
 )
 
 
+def planning_rules(max_rate=None):
+    limit = 30 if max_rate is None else max_rate
+    return PLANNING_RULES.replace('--max-rate 30', f'--max-rate {limit}').replace(
+        'nuclei -rl 30', f'nuclei -rl {limit}')
+
+
+def scanner_rate_error(tool, arguments, max_rate):
+    """Apply the reviewed engagement rate after global argument validation."""
+    flags = {
+        'nmap': {'--max-rate', '--min-rate'},
+        'nuclei': {'-rl', '-rate-limit'},
+    }.get(tool)
+    if max_rate is None or not flags:
+        return None
+    rates = [float(value) for flag, value in arguments if flag in flags]
+    option = '--max-rate' if tool == 'nmap' else '-rl'
+    units = 'packets/second' if tool == 'nmap' else 'requests/second'
+    guidance = f'use {option} {max_rate} or lower'
+    if not rates:
+        return (f'Set an explicit scanner rate within the engagement limit '
+                f'of {max_rate} {units}; {guidance}')
+    if any(rate > max_rate for rate in rates):
+        return (f'{tool} scanner rate exceeds the engagement limit '
+                f'of {max_rate} {units}; {guidance}')
+    return None
+
+
 def limits(*groups):
     return {flag: (low, high, kind) for flags, low, high, kind in groups
             for flag in flags.split()}

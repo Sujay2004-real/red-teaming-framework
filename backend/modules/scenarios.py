@@ -167,6 +167,22 @@ BUILTINS = [
                 'ports': {'type': 'ports', 'label': 'TCP ports', 'default': '22,80,443,8080'}},
      'steps': [{'id': 'services', 'technique': 'network.services@1.0.0',
                 'inputs': {'host': '{{host}}', 'ports': '{{ports}}'}}]},
+    {'id': 'phone-app-demo', 'version': '1.0.0', 'name': 'Phone app exploitation demo',
+     'description': 'Verify the phone-hosted Pocket Lab with fresh SQL injection requests, collect bounded database evidence, and repeat after the patch.',
+     'inputs': {'url': {'type': 'url', 'label': 'Pocket Lab product endpoint'},
+                'parameter': {'type': 'parameter', 'label': 'Query parameter', 'default': 'id'}},
+     'steps': [
+         {'id': 'headers', 'technique': 'http.headers@1.0.0', 'inputs': {'url': '{{url}}'},
+          'verify': {'kind': 'http_response', 'endpoint': '{{url}}', 'expected_status': 200}},
+         {'id': 'injection', 'technique': 'web.sql-injection@1.1.0',
+          'inputs': {'url': '{{url}}', 'parameter': '{{parameter}}'},
+          'depends_on': [{'step': 'headers'}],
+          'verify': {'kind': 'sql_injection', 'endpoint': '{{url}}', 'parameter': '{{parameter}}'}},
+         {'id': 'banner', 'technique': 'web.database-banner@1.0.0',
+          'inputs': {'url': '{{url}}', 'parameter': '{{parameter}}'},
+          'depends_on': [{'step': 'injection', 'condition': 'verified'}],
+          'verify': {'kind': 'database_banner', 'endpoint': '{{url}}', 'parameter': '{{parameter}}'}},
+     ]},
 ]
 
 

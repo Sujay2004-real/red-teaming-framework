@@ -154,8 +154,22 @@ def objective_result(db, assessment):
     if not criteria:
         return evaluate_objectives({}, [])
     from database import ToolExecution
+    from sqlalchemy import case, or_
     from modules.evidence import original, known_secrets, redact
-    rows = db.query(ToolExecution).filter_by(assessment_id=assessment.id).all()
+    tools = {'http_response': 'curl', 'tcp_service': 'nmap',
+             'sql_injection': 'sqlmap', 'database_banner': 'sqlmap'}
+    required_tools = {tools[criterion['kind']] for criterion in criteria
+                      if isinstance(criterion, dict) and criterion.get('kind') in tools}
+    # Protected originals already contain these three streams. Select public
+    # fallbacks only for legacy rows without a ciphertext, rather than loading
+    # both copies of every transcript or decrypting irrelevant scanner output.
+    legacy = or_(ToolExecution.raw_encrypted.is_(None), ToolExecution.raw_encrypted == '')
+    rows = db.query(ToolExecution.id, ToolExecution.step_index, ToolExecution.tool_name,
+                    ToolExecution.raw_encrypted, ToolExecution.attempt, ToolExecution.state,
+                    ToolExecution.return_code, ToolExecution.approved_by_user, ToolExecution.evidence_sha256,
+                    *(case((legacy, getattr(ToolExecution, key)), else_='').label(key)
+                      for key in ('command', 'stdout', 'stderr'))).filter_by(assessment_id=assessment.id).filter(
+                          ToolExecution.tool_name.in_(required_tools)).all() if required_tools else []
     plan = assessment.plan or []
     executions = []
     for row in rows:

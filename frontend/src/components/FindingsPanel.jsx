@@ -3,6 +3,8 @@ import { useApp } from '../lib/AppContext'
 import { useResource } from '../lib/useResource'
 import { useDebouncedValue } from '../lib/useDebouncedValue'
 import Icon from './Icon'
+import { AttackExample, FindingExplanation } from './ExplanationViews'
+import { HighlightedTranscript } from './HighlightedEvidence'
 
 function FindingDetail({ assessmentId, id, onSaved }) {
   const { request, run, busy } = useApp()
@@ -15,7 +17,14 @@ function FindingDetail({ assessmentId, id, onSaved }) {
     body.due_date ||= null
     run('', async () => { await request(`/assessments/${assessmentId}/findings/${id}/review`, { method: 'PUT', body: JSON.stringify(body) }); onSaved() })
   }
-  return <div className="finding-detail" aria-busy={busy}><p>{finding.description}</p><h4>Evidence</h4><pre>{finding.evidence || 'No evidence recorded.'}</pre>{finding.exploit_evidence && <><h4>Verification evidence</h4><pre>{finding.exploit_evidence}</pre></>}<h4>Remediation</h4><p>{finding.remediation}</p>
+  return <div className="finding-detail" aria-busy={busy}>
+    <p>{finding.description}</p><h4>Evidence</h4>
+    <pre><HighlightedTranscript text={finding.evidence || 'No evidence recorded.'} explanation={finding.explanation} stream="Observation" /></pre>
+    {finding.exploit_evidence && <><h4>Verification evidence</h4><pre><HighlightedTranscript text={finding.exploit_evidence} explanation={finding.explanation} stream="Verification" /></pre></>}
+    <FindingExplanation explanation={finding.explanation} />
+    <AttackExample example={finding.exploitation_example || finding.explanation?.attack_example} />
+    <h4>Remediation</h4><p>{finding.remediation}</p>
+    {finding.exploitation_example && <><h4>Retest</h4><p>{finding.exploitation_example.retest}</p></>}
     <form onSubmit={save}><div className="split"><label>Review status<select name="status" defaultValue={finding.review.status}>{['open', 'in_progress', 'resolved', 'accepted_risk', 'reopened'].map(s => <option key={s} value={s}>{s.replaceAll('_', ' ')}</option>)}</select></label><label>Owner<input name="owner" maxLength="150" defaultValue={finding.review.owner} /></label><label>Due date<input type="date" name="due_date" defaultValue={finding.review.due_date} /></label></div><label>Risk acceptance justification<textarea name="justification" maxLength="4000" defaultValue={finding.review.justification} /></label><label>Retest evidence<textarea name="retest_evidence" maxLength="10000" defaultValue={finding.review.retest_evidence} /></label><label>Add comment<textarea name="comment" maxLength="2000" /></label><button className="secondary" disabled={busy}>{busy ? 'Saving…' : 'Save review'}</button></form>
     {finding.review.comments?.map((c, i) => <blockquote key={i}>{c.text}<small>{c.created_at}</small></blockquote>)}
   </div>
@@ -37,7 +46,7 @@ export default function FindingsPanel({ assessment, assessments }) {
   const hasFilters = Object.values(filters).some(Boolean)
   const resetFilters = () => { setFilters({ search: '', severity: '', verification: '', tool: '' }); setPage(0); setExpanded(null) }
   return <section className="panel findings-panel"><div className="panel-title"><div><span className="eyebrow">EVIDENCE & REMEDIATION</span><h2>Findings that matter</h2></div><span className="tag">{data?.total ?? '…'} matching</span></div>
-    <p className="muted">Prioritized observations, with evidence and verification shown for each finding.</p>
+    <p className="muted">Open a finding to read each piece of evidence, its meaning, the required attack conditions, and a concrete example with a retest.</p>
     <div className="severity-summary" aria-label="Severity counts for all matching findings">{levels.map(level => <button key={level} type="button" className={`severity-metric ${level}`} aria-pressed={filters.severity === level} aria-label={`Filter ${level} findings`} onClick={() => filter('severity', filters.severity === level ? '' : level)}><span className="severity-dot" /><b>{data?.severity_counts ? data.severity_counts[level] || 0 : '—'}</b><span>{level}</span></button>)}</div>
     <div className="severity-distribution" role="img" aria-label={data?.severity_counts ? levels.map(level => `${level}: ${data.severity_counts[level] || 0}`).join(', ') : 'Severity distribution loading'}>{levels.map(level => <span key={level} className={level} style={{ flexGrow: data?.severity_counts?.[level] || 0 }} />)}</div>
     <div className="distribution-caption"><small>Distribution across all matching findings</small>{hasFilters && <button className="text-button" onClick={resetFilters}>Clear filters</button>}</div>

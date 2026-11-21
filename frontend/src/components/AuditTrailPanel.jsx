@@ -1,13 +1,29 @@
 import { useState } from 'react'
 import { useApp } from '../lib/AppContext'
 import { useResource } from '../lib/useResource'
+import { OutputExplanation } from './ExplanationViews'
+import { HighlightedTranscript } from './HighlightedEvidence'
 
 function Evidence({ assessmentId, execution }) {
   const { request } = useApp()
   const prefix = `/assessments/${assessmentId}/executions/${execution.id}`
   const { data, error } = useResource(request, prefix + '/evidence', execution.attempt)
   const { data: attempts } = useResource(request, prefix + '/attempts', execution.attempt)
-  return <>{error && <p role="alert">{error}</p>}{!data && !error && <p role="status">Loading recorded evidence…</p>}{data && <pre>{data.stdout || 'No standard output recorded.'}</pre>}{data?.stderr && <pre className="stderr">{data.stderr}</pre>}{attempts?.map(a => <details key={a.attempt}><summary>Attempt {a.attempt} · {a.state} · {a.duration_ms} ms</summary><pre>{a.stdout}</pre><pre>{a.stderr}</pre></details>)}</>
+  return <>
+    {error && <p role="alert">{error}</p>}
+    {!data && !error && <p role="status">Loading recorded evidence…</p>}
+    {data && <>
+      <pre><HighlightedTranscript text={data.stdout || 'No standard output recorded.'} explanation={data.explanation} /></pre>
+      {data.stderr && <pre className="stderr"><HighlightedTranscript text={data.stderr} explanation={data.explanation} stream="stderr" /></pre>}
+      <OutputExplanation key={execution.attempt} initial={data.explanation} assessmentId={assessmentId} executionId={execution.id} attempt={data.attempt || execution.attempt} digest={data.evidence_sha256} />
+    </>}
+    {attempts?.map(a => <details key={a.attempt}>
+      <summary>Attempt {a.attempt} · {a.state} · {a.duration_ms} ms</summary>
+      <pre><HighlightedTranscript text={a.stdout} explanation={a.explanation} /></pre>
+      <pre><HighlightedTranscript text={a.stderr} explanation={a.explanation} stream="stderr" /></pre>
+      <OutputExplanation initial={a.explanation} assessmentId={assessmentId} executionId={execution.id} attempt={a.attempt} digest={a.evidence_sha256} />
+    </details>)}
+  </>
 }
 
 export default function AuditTrailPanel({ assessmentId, executions }) {

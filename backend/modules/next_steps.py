@@ -34,9 +34,10 @@ existing deterministic generators minus whatever has already been run.
 
 import json
 import re
+import shlex
 
 from modules.provider import transport as requests
-from modules.command_values import PLANNING_RULES
+from modules.command_values import planning_rules, scanner_rate_error
 
 from modules.analyzer import bounded_int, strip_ansi
 from modules.planner import MAX_PLAN_STEPS, planner_agent
@@ -112,7 +113,7 @@ def _clean_text(value, limit=MAX_STATE_TEXT_CHARS):
 def build_engagement_state(*, phase, objective, target_address, criticality,
                            authorized_scopes, restricted_tools,
                            exploitation_authorized, verification_endpoints,
-                           findings, executions, loot=(), footholds=(), hosts=()):
+                           findings, executions, loot=(), footholds=(), hosts=(), max_rate=None):
     """Condense everything observed so far into one bounded digest.
 
     This is the engagement's working memory, and it is deliberately compact:
@@ -194,6 +195,7 @@ def build_engagement_state(*, phase, objective, target_address, criticality,
             'restricted_tools': sorted(str(tool) for tool in restricted_tools),
             'exploitation_authorized': bool(exploitation_authorized),
             'verification_endpoints': [str(path) for path in verification_endpoints],
+            'max_rate': max_rate,
         },
         'findings': bounded_findings,
         'executed': bounded_executions,
@@ -231,7 +233,7 @@ def render_state_prompt(state, available_tools):
         'Authorized scopes (every command must stay inside these): '
         + (', '.join(authorization['authorized_scopes']) or state['target']),
         'Available tools (nothing else is permitted): ' + ', '.join(sorted(available_tools)),
-        'Required command policy: ' + PLANNING_RULES,
+        'Required command policy: ' + planning_rules(authorization.get('max_rate')),
     ]
     if authorization['restricted_tools']:
         lines.append('Tools the client letter forbids on this target (never propose): '
@@ -374,7 +376,7 @@ def _already_run_commands(plan, executions):
 
 def _deterministic_candidates(phase, target_address, findings, authorized_scopes,
                               verification_endpoints, aggressive=False,
-                              loot=(), footholds=(), hosts=()):
+                              loot=(), footholds=(), hosts=(), max_rate=None):
     """Fallback proposals from the generators the framework already trusts.
 
     This is not a third planner: it is what the framework would have drafted for
@@ -403,7 +405,7 @@ def _deterministic_candidates(phase, target_address, findings, authorized_scopes
         steps, _ = exploit_planner.draft_plan('exploitation',
             findings, target_address, authorized_scopes, verification_endpoints, aggressive=aggressive)
         return steps
-    return planner_agent.default_plan(target_address)
+    return planner_agent.default_plan(target_address, max_rate=max_rate)
 
 
 def _deterministic_raw_step(step, phase):
@@ -432,7 +434,7 @@ class NextStepsPlanner:
                 authorized_scopes, restricted_tools, exploitation_authorized,
                 verification_endpoints, findings, executions, plan,
                 api_key='', base_url='', model_name='', aggressive_lab=False,
-                loot=(), footholds=(), hosts=()):
+                loot=(), footholds=(), hosts=(), max_rate=None):
         """Return (candidates, refused, source, notes).
 
         `refused` carries every candidate the policy engine rejected, with its
@@ -449,6 +451,7 @@ class NextStepsPlanner:
             verification_endpoints=verification_endpoints,
             findings=findings, executions=executions,
             loot=loot, footholds=footholds, hosts=hosts,
+            max_rate=max_rate,
         )
         findings_by_id = {finding.get('id'): finding for finding in findings if finding.get('id') is not None}
         already_run = _already_run_commands(plan, executions)
@@ -485,7 +488,8 @@ class NextStepsPlanner:
                 for step in _deterministic_candidates(phase, target_address, findings,
                                                       authorized_scopes, verification_endpoints,
                                                       aggressive=aggressive_lab,
-                                                      loot=loot, footholds=footholds, hosts=hosts)
+                                                      loot=loot, footholds=footholds, hosts=hosts,
+                                                      max_rate=max_rate)
             ]
             if source == 'ai-filtered':
                 source = 'provider-error'
@@ -523,6 +527,11 @@ class NextStepsPlanner:
             )
             if not valid:
                 refused.append({'tool': raw['tool'], 'command': command, 'reason': reason})
+                continue
+            arguments = []
+            policy_engine.scan_arguments(shlex.split(command), rules, arguments)
+            if rate_error := scanner_rate_error(raw['tool'], arguments, max_rate):
+                refused.append({'tool': raw['tool'], 'command': command, 'reason': rate_error})
                 continue
             if any(normalize_command(item['command']) == normalized for item in candidates):
                 continue

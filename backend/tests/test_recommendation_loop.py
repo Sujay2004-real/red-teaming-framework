@@ -50,11 +50,12 @@ def client(monkeypatch):
         Base.metadata.drop_all(bind=engine)
 
 
-def _target(client, address='juice-shop:3000', exploit=False):
+def _target(client, address='juice-shop:3000', exploit=False, aggressive=False):
     return client.post('/targets/', json={
         'name': 'Lab', 'scope_domain_ip': address,
         'authorized_scopes': [urlsplit('//' + address).hostname], 'criticality': 70,
         'exploitation_authorized': exploit,
+        'aggressive_lab': aggressive,
     }).json()
 
 
@@ -99,14 +100,15 @@ def _analyze(client, assessment_id):
     return response.json()
 
 
-def test_level1_analyze_auto_drafts_exploitation(client):
+@pytest.mark.parametrize('aggressive', [False, True])
+def test_level1_analyze_auto_drafts_exploitation(client, aggressive):
     """After recon analysis the exploitation plan is already there.
 
     The letter authorizes verification and its brief declares a verification
     endpoint, so the auto-draft produces steps and the response says so -
     the operator no longer presses Draft to see them.
     """
-    target = _target(client, exploit=True)
+    target = _target(client, exploit=True, aggressive=aggressive)
     brief = {'targets': [{'address': 'juice-shop:3000',
                           'verification_endpoints': ['/rest/user/login']}]}
     assessment = _assessment(client, target['id'], brief=brief)
@@ -117,6 +119,8 @@ def test_level1_analyze_auto_drafts_exploitation(client):
     detail = client.get(f"/assessments/{assessment['id']}").json()
     assert any(step.get('phase') == 'exploitation' for step in detail['plan'])
     assert detail['current_phase'] == 'exploitation'
+    assert any(step['tool'] == 'curl' and '/rest/user/login' in step['command']
+               for step in detail['plan'] if step.get('phase') == 'exploitation')
 
 
 def test_level1_unauthorized_target_reports_refusal_note(client):

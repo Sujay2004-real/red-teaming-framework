@@ -1,5 +1,7 @@
 """Campaign state derived from durable executions and independently verified evidence."""
+from collections import defaultdict
 from fastapi import HTTPException
+from sqlalchemy.orm import load_only
 from database import FrameworkEvent, ToolExecution, utcnow
 from modules.campaign_objectives import objective_result
 from modules.evidence import known_secrets, redact
@@ -15,12 +17,27 @@ def event(db, row, kind, payload, actor=None):
     row.current_report_version_id = None
 
 
-def node_states(db, row, ignore_index=None):
+def removed_indices(row):
+    return {index for index in range(len(row.plan or []))
+            if str(index) in (row.framework_state or {}).get('removed_steps', {})}
+
+
+def _execution_rows(db, row):
+    """State derivation needs metadata, not stdout, live output or ciphertext."""
+    return db.query(ToolExecution).filter_by(assessment_id=row.id).options(load_only(
+        ToolExecution.id, ToolExecution.step_index, ToolExecution.tool_name, ToolExecution.state,
+        ToolExecution.return_code, ToolExecution.stderr, ToolExecution.attempt,
+        ToolExecution.approved_by_user, ToolExecution.evidence_sha256)).all()
+
+
+def node_states(db, row, ignore_index=None, *, executions=None, objectives=None):
     if not row.scenario:
         return []
-    executions = {e.step_index: e for e in db.query(ToolExecution).filter_by(assessment_id=row.id).all()
-                  if e.step_index != ignore_index}
-    criteria = {c.get('node_id'): c for c in objective_result(db, row)['criteria']}
+    executions = {e.step_index: e for e in (_execution_rows(db, row) if executions is None else executions)
+                   if e.step_index != ignore_index}
+    objectives = objective_result(db, row) if objectives is None else objectives
+    criteria = {c.get('node_id'): c for c in objectives['criteria']}
+    removed = removed_indices(row)
     nodes = []
     by_id = {}
     for index, definition in enumerate(row.scenario['definition']['steps']):
@@ -56,13 +73,15 @@ def node_states(db, row, ignore_index=None):
                         status='completed' if state in SUCCESS and execution.approved_by_user else
                                state if state in ('queued', 'running') else 'failed',
                         reason='Execution ' + state + '.')
+        if index in removed:
+            node.update(status='skipped', reason='Deleted by the operator; recorded evidence is retained.')
         nodes.append(node)
         by_id[node['id']] = node
     return nodes
 
 
 def skipped_indices(db, row):
-    return {node['index'] for node in node_states(db, row) if node['status'] == 'skipped'}
+    return removed_indices(row) | {node['index'] for node in node_states(db, row) if node['status'] == 'skipped'}
 
 
 def enforce_node(db, row, index):
@@ -93,15 +112,17 @@ def next_scenario_phase(row, current):
     return phases[index + 1] if index + 1 < len(phases) else 'reporting'
 
 
-def detection_summary(db, row):
+def detection_summary(db, row, *, executions=None):
     """Correlate supplied telemetry to exact execution attempts; never infer absence."""
-    records = db.query(FrameworkEvent).filter_by(assessment_id=row.id, kind='telemetry').order_by(FrameworkEvent.id).all()
-    executions = db.query(ToolExecution).filter_by(assessment_id=row.id).all()
+    records = db.query(FrameworkEvent.payload).filter_by(assessment_id=row.id, kind='telemetry').order_by(FrameworkEvent.id).all()
+    executions = _execution_rows(db, row) if executions is None else executions
+    by_attempt = defaultdict(list)
+    for record in records:
+        payload = record.payload
+        by_attempt[(payload.get('execution_id'), payload.get('attempt'), payload.get('evidence_sha256'))].append(record)
     items = []
     for execution in executions:
-        matched = [r for r in records if r.payload.get('execution_id') == execution.id
-                   and r.payload.get('attempt') == execution.attempt
-                   and r.payload.get('evidence_sha256') == execution.evidence_sha256]
+        matched = by_attempt[(execution.id, execution.attempt, execution.evidence_sha256)]
         alerts = [r for r in matched if r.payload.get('event_type') == 'alert']
         reviewed = any(r.payload.get('event_type') == 'reviewed_no_alert' for r in matched)
         items.append({'execution_id': execution.id, 'attempt': execution.attempt, 'step_index': execution.step_index,
@@ -115,8 +136,9 @@ def detection_summary(db, row):
             'note': 'Imported telemetry is operator-supplied evidence. Missing telemetry is not a missed detection.'}
 
 
-def snapshot(db, row):
-    nodes = node_states(db, row)
+def snapshot(db, row, *, executions=None, objectives=None):
+    executions = _execution_rows(db, row) if executions is None else executions
+    nodes = node_states(db, row, executions=executions, objectives=objectives)
     cleanup = (row.framework_state or {}).get('cleanup', {})
     executed = [node for node in nodes if node['execution_id'] is not None]
     cleanup_items = [{ 'node_id': node['id'], 'instruction': technique(node['technique']).cleanup,
@@ -127,7 +149,11 @@ def snapshot(db, row):
             'scenario': {'id': definition['id'], 'version': definition['version'], 'name': definition['name'],
                          'digest': row.scenario['digest']} if definition else None,
             'control': (row.framework_state or {}).get('control', 'active'), 'nodes': nodes,
-            'cleanup': cleanup_items, 'detection': detection_summary(db, row),
+            'removed_steps': [{'index': index, 'tool': row.plan[index]['tool'],
+                               'command': row.plan[index]['command'],
+                               **row.framework_state['removed_steps'][str(index)]}
+                              for index in sorted(removed_indices(row))],
+            'cleanup': cleanup_items, 'detection': detection_summary(db, row, executions=executions),
             'can_complete': bool(definition and row.current_phase == 'reporting'
                                  and all(item['status'] == 'operator_attested' for item in cleanup_items)),
             'updated_at': (row.framework_state or {}).get('updated_at')}

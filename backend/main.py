@@ -11,16 +11,18 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy import func
+from sqlalchemy.orm import Session, sessionmaker, load_only
 from sqlalchemy.exc import IntegrityError
 from pathlib import Path
 
 from database import initialize_database, EngagementHost, ExecutionAttempt, FindingReview, Foothold, Loot, ReportVersion, RecommendationTask, SessionLocal, AppSettings, Assessment, Finding, Recommendation, Target, ToolExecution, get_db, utcnow
-from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, SettingsUpdate, TargetCreate
+from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, SettingsUpdate, StepDelete, TargetCreate
 from modules.analyzer import DEFAULT_ASSET_CRITICALITY, analyzer_agent, extract_nmap_hosts, match_verification
 from modules.api_auth import API_KEY_ENV_VAR, ensure_operator_key, verify_operator_key
 from modules.attack_paths import derive_paths, narrate_paths
 from modules.campaign_objectives import objective_result
+from modules.command_values import scanner_rate_error
 from modules import framework
 from database import FrameworkEvent
 from modules.engagement_parser import parse_engagement
@@ -46,6 +48,7 @@ from modules.scope_rules import scopes_overlap, command_destinations, check_wind
 from modules.logging_config import configure_logging
 from modules.workflow import claim as claim_workflow, retire_current_file
 from modules.evidence import redact, original, known_secrets, unseal
+from modules.explanations import explain_execution, explain_finding, explain_objective_result, explain_plan
 from sqlalchemy.orm.exc import StaleDataError
 
 # Configure logging at import so records emitted while the app is being built
@@ -104,6 +107,9 @@ EXECUTION_STALE_AFTER = timedelta(seconds=EXECUTION_TIMEOUT_SECONDS + 60)
 # what is stored" rather than "erase it".
 SECRET_SETTING_FIELDS = ('gemini_api_key', 'proxy_password', 'ssh_password', 'ssh_private_key', 'ssh_key_passphrase')
 EXECUTION_MODES = ('local', 'kali_vm')
+PUBLIC_EXECUTION_COLUMNS = tuple(getattr(ToolExecution, name) for name in (
+    'id', 'step_index', 'tool_name', 'command', 'stdout', 'stderr', 'return_code', 'duration_ms',
+    'approved_by_user', 'attempt', 'executed_at', 'execution_host', 'state', 'plan_version', 'evidence_sha256'))
 
 
 def serialize_target(row):
@@ -116,7 +122,7 @@ def serialize_target(row):
 
 
 def serialize_assessment(row):
-    return {'id': row.id, 'target_id': row.target_id, 'objective': row.objective, 'status': row.status, 'plan': row.plan or [], 'engagement_brief': row.engagement_brief, 'plan_version': row.plan_version or 1, 'analysis_metadata': row.analysis_metadata or {}, 'approval_required': row.approval_required, 'analysis_mode': row.analysis_mode or '', 'current_phase': row.current_phase or 'recon', 'analyzed_phases': row.analyzed_phases or [], 'created_at': row.created_at, 'completed_at': row.completed_at, 'scenario': row.scenario, 'framework_state': row.framework_state or {}, 'workflow_revision': row.workflow_revision}
+    return {'id': row.id, 'target_id': row.target_id, 'objective': row.objective, 'status': row.status, 'plan': row.plan or [], 'plan_explanations': explain_plan(row.plan or [], row.scenario), 'engagement_brief': row.engagement_brief, 'plan_version': row.plan_version or 1, 'analysis_metadata': row.analysis_metadata or {}, 'approval_required': row.approval_required, 'analysis_mode': row.analysis_mode or '', 'current_phase': row.current_phase or 'recon', 'analyzed_phases': row.analyzed_phases or [], 'created_at': row.created_at, 'completed_at': row.completed_at, 'scenario': row.scenario, 'framework_state': row.framework_state or {}, 'workflow_revision': row.workflow_revision}
 
 
 def discovered_hosts_for(executions):
@@ -151,7 +157,7 @@ def is_retryable(execution):
 
 
 def serialize_execution(row):
-    return {
+    result = {
         'state': outcome(row.tool_name, row.return_code, row.stderr, row.state), 'plan_version': row.plan_version, 'id': row.id, 'step_index': row.step_index, 'tool_name': row.tool_name, 'command': row.command,
         'stdout': row.stdout, 'stderr': row.stderr, 'return_code': row.return_code,
         'duration_ms': row.duration_ms, 'approved_by_user': row.approved_by_user,
@@ -161,14 +167,18 @@ def serialize_execution(row):
         # mode is active) so the UI and report can state it per step.
         'execution_host': row.execution_host,
         'retryable': is_retryable(row),
+        'evidence_sha256': row.evidence_sha256 or '',
     }
+    result['explanation'] = explain_execution(result)
+    return result
 
 
-def serialize_finding(row):
+def serialize_finding(row, executions=None):
+    from modules.exploitation_examples import exploitation_example
     # The scoring drivers and location fields are persisted so the UI and the
     # report can explain *why* a finding scored the way it did and where it
     # lives, instead of making the reader re-derive both from raw evidence.
-    return {
+    result = {
         'fingerprint': row.fingerprint, 'phase': row.phase, 'id': row.id, 'title': row.title, 'description': row.description, 'severity': row.severity,
         'evidence': row.evidence, 'remediation': row.remediation,
         'risk_score': row.risk_score, 'priority_score': row.priority_score, 'confidence_score': row.confidence_score,
@@ -181,6 +191,22 @@ def serialize_finding(row):
         'verification': row.verification or '', 'exploit_evidence': row.exploit_evidence or '',
         'verified_by': row.verified_by or [],
     }
+    result['exploitation_example'] = exploitation_example(result)
+    result['explanation'] = explain_finding(result, executions)
+    return result
+
+
+def public_evidence_context(db, assessment_id, executions=None):
+    """Redacted, per-attempt transcripts for literal finding receipts."""
+    fields = ('id', 'tool_name', 'command', 'stdout', 'stderr', 'state', 'return_code', 'attempt', 'evidence_sha256')
+    executions = executions if executions is not None else db.query(
+        *(getattr(ToolExecution, field) for field in fields)).filter_by(assessment_id=assessment_id).all()
+    transcripts = {(e.id, e.attempt or 1): {field: getattr(e, field) for field in fields} for e in executions}
+    for archived in db.query(ExecutionAttempt.execution_id, ExecutionAttempt.attempt,
+                             ExecutionAttempt.snapshot, ExecutionAttempt.evidence_sha256).filter_by(assessment_id=assessment_id).all():
+        transcripts.setdefault((archived.execution_id, archived.attempt),
+                               {**(archived.snapshot or {}), 'evidence_sha256': archived.evidence_sha256 or ''})
+    return redact(list(transcripts.values()), known_secrets(db, assessment_id))
 
 
 def get_settings_row(db):
@@ -361,6 +387,11 @@ def restricted_tools_for(target):
     return set(target.restricted_tools or [])
 
 
+def scanner_limit_for(target):
+    policy = target.engagement_policy or {}
+    return policy.get('max_rate', 30) if policy else None
+
+
 def aggressive_lab(target):
     """True when this target walks the full kill chain.
 
@@ -484,20 +515,21 @@ def phase_steps_all(row, phase):
 
 def enabled_phase_steps(row):
     return [index for index in phase_steps(row)
-            if (row.plan or [])[index].get('enabled', True)]
+            if (row.plan or [])[index].get('enabled', True) and index not in framework.removed_indices(row)]
 
 
 def refresh_assessment_status(db, row, extra_executed=()):
     enabled = enabled_phase_steps(row)
     executed = {
         execution.step_index
-        for execution in db.query(ToolExecution).filter(ToolExecution.assessment_id == row.id, ToolExecution.return_code.is_not(None)).all()
+        for execution in db.query(ToolExecution.step_index).filter(ToolExecution.assessment_id == row.id, ToolExecution.return_code.is_not(None)).all()
     } | set(extra_executed) | framework.skipped_indices(db, row)
     # 'running' must not stick between steps: once a command returns, the
     # assessment is idle again and waiting on the next human approval. Scope
     # is the CURRENT phase only: later phases are drafted later, and an
     # earlier phase's complete step count says nothing about this one.
-    row.status = 'ready_for_analysis' if enabled and all(index in executed for index in enabled) else 'awaiting_approval'
+    has_work = bool(enabled or set(phase_steps(row)) & framework.removed_indices(row))
+    row.status = 'ready_for_analysis' if has_work and all(index in executed for index in enabled) else 'awaiting_approval'
     return row.status
 
 
@@ -804,6 +836,7 @@ def create_assessment(payload: AssessmentCreate, db: Session = Depends(get_db)):
             # endpoint will, or authorized secondary scopes get silently
             # filtered out of the plan.
             authorized_scopes=authorized_scopes_for(target),
+            max_rate=scanner_limit_for(target),
         )
     else:
         source = 'user'
@@ -867,14 +900,16 @@ def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
-    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).order_by(ToolExecution.step_index).all()
+    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).options(
+        load_only(*PUBLIC_EXECUTION_COLUMNS)).order_by(ToolExecution.step_index).all()
     reconcile_running_status(db, row, executions)
     findings = db.query(Finding).filter(Finding.assessment_id == assessment_id).order_by(Finding.priority_score.desc()).all()
     result = serialize_assessment(row)
     result['executions'] = [serialize_execution(execution) for execution in executions]
     result['discovered_hosts'] = discovered_hosts_for(executions)
-    result['findings'] = [serialize_finding(finding) for finding in findings]
-    result['objective_result'] = objective_result(db, row)
+    transcripts = public_evidence_context(db, assessment_id, executions)
+    result['findings'] = [serialize_finding(finding, transcripts) for finding in findings]
+    result['objective_result'] = explain_objective_result(objective_result(db, row))
     return result
 
 
@@ -886,7 +921,8 @@ def running_executions(db, assessment_ids=None):
     one is a live command whose completion write would resurrect rows the
     operator just asked to delete.
     """
-    query = db.query(ToolExecution).filter(ToolExecution.return_code.is_(None))
+    query = db.query(ToolExecution).filter(ToolExecution.return_code.is_(None)).options(
+        load_only(ToolExecution.id, ToolExecution.executed_at, ToolExecution.return_code))
     if assessment_ids is not None:
         query = query.filter(ToolExecution.assessment_id.in_(assessment_ids))
     return [row for row in query.all() if not execution_is_stale(row)]
@@ -944,6 +980,16 @@ def get_discovered_hosts(assessment_id: int, db: Session = Depends(get_db)):
     return {'assessment_id': assessment_id, 'target_id': row.target_id, 'hosts': discovered_hosts_for(executions)}
 
 
+@app.post('/assessments/{assessment_id}/plan/explanations', dependencies=PROTECTED)
+def preview_plan_explanations(assessment_id: int, payload: PlanUpdate, db: Session = Depends(get_db)):
+    """Explain draft commands without saving, approving or running them."""
+    row = db.get(Assessment, assessment_id)
+    if not row:
+        raise HTTPException(404, 'Assessment not found')
+    plan = redact(normalize_plan(payload.plan), known_secrets(db, assessment_id))
+    return {'explanations': explain_plan(plan, row.scenario)}
+
+
 @app.put('/assessments/{assessment_id}/plan', dependencies=PROTECTED)
 def update_plan(assessment_id: int, payload: PlanUpdate, db: Session = Depends(get_db)):
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
@@ -958,12 +1004,15 @@ def update_plan(assessment_id: int, payload: PlanUpdate, db: Session = Depends(g
     # recorded output stays immutable.
     executed_indices = {
         execution.step_index
-        for execution in db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).all()
+        for execution in db.query(ToolExecution.step_index).filter(ToolExecution.assessment_id == assessment_id).all()
     }
     if payload.plan_version is not None and payload.plan_version != row.plan_version:
         raise HTTPException(409, 'The plan changed in another session; reload before saving')
     previous = row.plan or []
     normalized = normalize_plan(payload.plan)
+    for index in framework.removed_indices(row):
+        if index >= len(normalized) or normalized[index] != previous[index]:
+            raise HTTPException(409, 'Deleted steps retain their original position and details in the audit record')
     if any(index >= len(normalized) for index in executed_indices):
         raise HTTPException(409, 'Executed steps cannot be removed from the plan')
     for index in sorted(executed_indices):
@@ -1003,6 +1052,39 @@ def update_plan(assessment_id: int, payload: PlanUpdate, db: Session = Depends(g
             row.status = 'analyzed'
         row.current_report_version_id = None
         retire_current_file(db, report_path(assessment_id))
+    db.commit()
+    return serialize_assessment(row)
+
+
+@app.delete('/assessments/{assessment_id}/steps/{step_index}', dependencies=PROTECTED)
+def delete_step(assessment_id: int, step_index: int, payload: StepDelete, db: Session = Depends(get_db)):
+    row = db.get(Assessment, assessment_id)
+    if not row:
+        raise HTTPException(404, 'Assessment not found')
+    if step_index < 0 or step_index >= len(row.plan or []):
+        raise HTTPException(404, 'Plan step not found')
+    if payload.plan_version != row.plan_version:
+        raise HTTPException(409, 'The plan changed; reload before deleting a step')
+    if (row.framework_state or {}).get('control', 'active') in ('stopped', 'completed'):
+        raise HTTPException(409, 'This campaign is immutable; create a retest')
+    if row.plan[step_index].get('phase', 'recon') in (row.analyzed_phases or []):
+        raise HTTPException(409, 'This phase has already been analyzed')
+    if db.query(ToolExecution.id).filter_by(assessment_id=assessment_id, return_code=None).first() or row.status == 'running':
+        raise HTTPException(409, 'Cancel the active execution and wait for it to finish before deleting a step')
+    execution = db.query(ToolExecution).filter_by(assessment_id=assessment_id, step_index=step_index).first()
+    if execution and outcome(execution.tool_name, execution.return_code, execution.stderr, execution.state) in SUCCESS:
+        raise HTTPException(409, 'Successful steps remain in the assessment; delete only failed or unexecuted steps')
+    if step_index in framework.removed_indices(row):
+        return serialize_assessment(row)
+    claim_workflow(db, row)
+    deletion = {'deleted_at': utcnow().isoformat(), 'actor': db.info.get('principal', {}).get('name', 'operator'),
+                'execution_id': execution.id if execution else None}
+    row.framework_state = {**(row.framework_state or {}), 'removed_steps': {
+        **(row.framework_state or {}).get('removed_steps', {}), str(step_index): deletion}}
+    row.plan_version = (row.plan_version or 1) + 1
+    framework.event(db, row, 'step_deleted', {'step_index': step_index, **deletion})
+    retire_current_file(db, report_path(assessment_id))
+    refresh_assessment_status(db, row)
     db.commit()
     return serialize_assessment(row)
 
@@ -1065,7 +1147,9 @@ def try_draft_phase(db, row, target, phase):
     if phase == 'exploitation' and not target.exploitation_authorized:
         return None, "The client's engagement letter does not authorize controlled exploitation against this target", 'unauthorized'
 
-    if aggressive:
+    # Exploitation is drafted from findings in both modes; the campaign
+    # planner handles post-exploitation and the later evidence-driven phases.
+    if aggressive and phase != 'exploitation':
         steps, notes = try_draft_campaign_phase(db, row, target, phase)
     else:
         findings = [serialize_finding(f) for f in db.query(Finding)
@@ -1075,7 +1159,7 @@ def try_draft_phase(db, row, target, phase):
         steps, notes = exploit_planner.draft_plan(
             phase, findings, target.scope_domain_ip,
             authorized_scopes_for(target), verification_endpoints=verification_endpoints,
-            aggressive=False)
+            aggressive=aggressive)
     if not steps:
         # Nothing draftable is a legitimate outcome (a clean target has
         # nothing to exploit, an engagement with no recovered credential has
@@ -1168,7 +1252,8 @@ def gather_proposal_inputs(db, row, target):
     executions = [
         {'step_index': execution.step_index, 'tool_name': execution.tool_name,
          'command': execution.command, 'return_code': execution.return_code}
-        for execution in db.query(ToolExecution)
+        for execution in db.query(ToolExecution.step_index, ToolExecution.tool_name,
+                                   ToolExecution.command, ToolExecution.return_code)
             .filter(ToolExecution.assessment_id == row.id,
                     ToolExecution.return_code.is_not(None))
             .order_by(ToolExecution.step_index).all()
@@ -1186,6 +1271,7 @@ def gather_proposal_inputs(db, row, target):
                         else DEFAULT_ASSET_CRITICALITY),
         'authorized_scopes': authorized_scopes_for(target),
         'restricted_tools': restricted_tools_for(target),
+        'max_rate': scanner_limit_for(target),
         'exploitation_authorized': bool(target.exploitation_authorized),
         'aggressive_lab': bool(target.exploitation_authorized and target.aggressive_lab),
         'verification_endpoints': _verification_endpoints_for(row, target),
@@ -1388,14 +1474,14 @@ def get_phase_overview(assessment_id: int, db: Session = Depends(get_db)):
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
-    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id, ToolExecution.return_code.is_not(None)).all()
+    executions = db.query(ToolExecution.step_index).filter(ToolExecution.assessment_id == assessment_id, ToolExecution.return_code.is_not(None)).all()
     executed = {execution.step_index for execution in executions}
     target = db.query(Target).filter(Target.id == row.target_id).first()
     aggressive = bool(target and aggressive_lab(target))
     phases = []
     for phase in plan_phases(aggressive):
         indices = phase_steps_all(row, phase)
-        enabled = [i for i in indices if (row.plan or [])[i].get('enabled', True)]
+        enabled = [i for i in indices if (row.plan or [])[i].get('enabled', True) and i not in framework.removed_indices(row)]
         complete = [i for i in enabled if i in executed]
         phases.append({
             'phase': phase, 'label': PHASE_LABELS[phase],
@@ -1463,12 +1549,9 @@ def enforce_engagement(db, assessment, target, step_index, command, tool):
     targets = command_destinations(command, targets)
     if any(scopes_overlap(destination, excluded) for destination in targets for excluded in policy.get('excluded_scopes', [])):
         raise HTTPException(403, 'A command destination is explicitly excluded by the engagement')
-    rate_flags = {'nmap': {'--max-rate', '--min-rate'}, 'nuclei': {'-rl', '-rate-limit'}}.get(tool, set())
-    if rate_flags:
-        rates = [float(value) for flag, value in arguments if flag in rate_flags]
-        # Legacy targets without structured policy retain the global policy.
-        if policy and (not rates or any(rate > policy.get('max_rate', 30) for rate in rates)):
-            raise HTTPException(403, 'Set an explicit scanner rate within the engagement limit')
+    # Legacy targets without structured policy retain the global policy.
+    if rate_error := scanner_rate_error(tool, arguments, scanner_limit_for(target)):
+        raise HTTPException(403, rate_error)
     return reason, capability
 
 
@@ -1484,6 +1567,8 @@ async def execute_step(assessment_id: int, payload: ExecuteRequest, db: Session 
     if payload.plan_version is not None and payload.plan_version != row.plan_version:
         raise HTTPException(409, 'The plan changed; reload and review it before approving')
     step = row.plan[payload.step_index]
+    if payload.step_index in framework.removed_indices(row):
+        raise HTTPException(409, 'This step was deleted from the assessment')
     if not step.get('enabled', True):
         raise HTTPException(400, 'This step is disabled')
     target = db.get(Target, row.target_id)
@@ -1559,11 +1644,15 @@ async def execute_step(assessment_id: int, payload: ExecuteRequest, db: Session 
 
 @app.get('/assessments/{assessment_id}/executions/{execution_id}/live', dependencies=PROTECTED)
 def get_live_execution(assessment_id: int, execution_id: int, cursor: int = Query(0, ge=0), db: Session = Depends(get_db)):
-    row = db.query(ToolExecution).filter_by(id=execution_id, assessment_id=assessment_id).first()
+    row = db.query(ToolExecution.attempt, ToolExecution.return_code, ToolExecution.state, ToolExecution.tool_name,
+                   ToolExecution.command, ToolExecution.stderr, ToolExecution.executed_at,
+                   ToolExecution.output_cursor).filter_by(id=execution_id, assessment_id=assessment_id).first()
     if not row:
         raise HTTPException(404, 'Execution not found')
     snapshot = live_registry.snapshot(execution_id)
-    output = snapshot['output'] if snapshot else row.live_output or row.stdout or ''
+    output = snapshot['output'] if snapshot else db.query(func.coalesce(
+        func.nullif(ToolExecution.live_output, ''), ToolExecution.stdout, '')).filter_by(
+            id=execution_id, assessment_id=assessment_id).scalar() or ''
     end = snapshot['cursor'] if snapshot else row.output_cursor or len(output)
     start = end - len(output)
     reset = cursor < start or cursor > end
@@ -1594,7 +1683,7 @@ def cancel_execution(assessment_id: int, execution_id: int, db: Session = Depend
 
 @app.get('/assessments/{assessment_id}/executions/{execution_id}/attempts', dependencies=PROTECTED)
 def execution_attempts(assessment_id: int, execution_id: int, db: Session = Depends(get_db)):
-    return [item.snapshot for item in db.query(ExecutionAttempt).filter_by(
+    return [{**item.snapshot, 'evidence_sha256': item.evidence_sha256 or '', 'explanation': explain_execution(item.snapshot)} for item in db.query(ExecutionAttempt.snapshot, ExecutionAttempt.evidence_sha256).filter_by(
         assessment_id=assessment_id, execution_id=execution_id).order_by(ExecutionAttempt.attempt).all()]
 
 
@@ -1608,12 +1697,13 @@ def analyze_assessment(assessment_id: int, db: Session = Depends(get_db)):
     current = row.current_phase or 'recon'
     phase_indices = set(phase_steps(row))
     executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id, ToolExecution.return_code.is_not(None)).all()
-    if not executions:
-        raise HTTPException(400, 'Execute at least one approved plan step first')
+    removed_current = phase_indices & framework.removed_indices(row)
     skipped = framework.skipped_indices(db, row)
-    enabled_steps = {index for index in phase_steps(row) if (row.plan or [])[index].get('enabled', True)}
+    if not executions and not phase_indices & skipped:
+        raise HTTPException(400, 'Execute at least one approved plan step first')
+    enabled_steps = set(enabled_phase_steps(row))
     executed_steps = {execution.step_index for execution in executions}
-    if not enabled_steps:
+    if not enabled_steps and not removed_current:
         raise HTTPException(409, 'The current phase has no enabled steps to analyze; draft the next phase plan first')
     if not enabled_steps.issubset(executed_steps | skipped):
         raise HTTPException(409, 'Execute every enabled step of the current phase before analysis')
@@ -1635,9 +1725,9 @@ def analyze_assessment(assessment_id: int, db: Session = Depends(get_db)):
         model_name,
         include_metadata=True,
         asset_criticality=target.criticality if target else None,
-    )
+    ) if raw else ([], 'deterministic-fallback')
     claim_workflow(db, row, revision_at_start)
-    latest_attempts = {e.id: e.attempt for e in db.query(ToolExecution).filter(ToolExecution.id.in_(attempts_at_start)).all()}
+    latest_attempts = {e.id: e.attempt for e in db.query(ToolExecution.id, ToolExecution.attempt).filter(ToolExecution.id.in_(attempts_at_start)).all()}
     claimed = db.query(Assessment).filter_by(id=assessment_id, plan_version=version_at_start, current_phase=current).filter(Assessment.status != 'running').update({'status': 'analyzing'}, synchronize_session=False)
     if not claimed or latest_attempts != attempts_at_start:
         db.rollback()
@@ -1708,7 +1798,7 @@ def analyze_assessment(assessment_id: int, db: Session = Depends(get_db)):
     row.status = 'analyzed'
     row.analysis_mode = analyzer_mode
     from modules.provider import metadata
-    row.analysis_metadata = {**metadata(), 'mode': analyzer_mode, 'version': '3.0', 'phase': current, 'plan_version': row.plan_version, 'execution_ids': [e.id for e in phase_executions]}
+    row.analysis_metadata = {**metadata(), 'mode': analyzer_mode, 'version': '3.0', 'phase': current, 'plan_version': row.plan_version, 'execution_ids': [e.id for e in phase_executions], 'deleted_steps': sorted(removed_current)}
     row.completed_at = utcnow()
     db.flush()
     # Level 1 of the automatic recommendation loop: the analysis just
@@ -1760,7 +1850,7 @@ def get_campaign(assessment_id: int, db: Session = Depends(get_db)):
         'autopilot': bool(row.autopilot),
         'autopilot_iteration_budget': AUTOPILOT_MAX_ITERATIONS,
         'autopilot_state': autopilot_state(row),
-        'objective_result': objective_result(db, row),
+        'objective_result': explain_objective_result(objective_result(db, row)),
         **campaign_evidence(db, assessment_id),
     }
 
@@ -1883,7 +1973,8 @@ def promote_host(assessment_id: int, host_id: int, payload: Optional[PromoteRequ
         target_id=child_target.id,
         objective=objective,
         plan=normalize_plan([{**step, 'phase': step.get('phase', 'recon')}
-                             for step in planner_agent.default_plan(host.address)]),
+                              for step in planner_agent.default_plan(host.address,
+                                  max_rate=scanner_limit_for(child_target))]),
         current_phase='recon',
         parent_assessment_id=assessment_id,
         engagement_brief=row.engagement_brief if isinstance(row.engagement_brief, dict) else None,
@@ -1906,10 +1997,11 @@ def get_execution_evidence(assessment_id: int, execution_id: int, db: Session = 
     not a transcript dump - so the full output is fetched only for the one
     execution the operator opens.
     """
-    row = db.query(ToolExecution).filter_by(id=execution_id, assessment_id=assessment_id).first()
+    row = db.query(ToolExecution).filter_by(id=execution_id, assessment_id=assessment_id).options(
+        load_only(*PUBLIC_EXECUTION_COLUMNS)).first()
     if not row:
         raise HTTPException(404, 'Execution not found')
-    return {'execution_id': row.id, 'attempt': row.attempt, 'tool': row.tool_name,
+    return {**serialize_execution(row), 'execution_id': row.id, 'tool': row.tool_name,
             'command': row.command, 'state': row.state, 'stdout': row.stdout or '',
             'stderr': row.stderr or '', 'return_code': row.return_code,
             'plan_version': row.plan_version}
@@ -1927,7 +2019,8 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
         raise HTTPException(409, 'Analyze the completed phase before generating a report')
     revision_at_start = row.workflow_revision
     findings = db.query(Finding).filter(Finding.assessment_id == assessment_id).order_by(Finding.priority_score.desc()).all()
-    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).order_by(ToolExecution.step_index).all()
+    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).options(
+        load_only(*PUBLIC_EXECUTION_COLUMNS)).order_by(ToolExecution.step_index).all()
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     import uuid
     path = REPORTS_DIR / f'.staged-{assessment_id}-{uuid.uuid4().hex}.html'
@@ -1953,7 +2046,8 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
     # them combine on one origin instead of only a flat prioritised list.
     # The narrative is grounded - cited finding ids are verified to exist -
     # and falls back to the deterministic explanation without a provider.
-    serialized_findings = [serialize_finding(finding) for finding in findings]
+    transcripts = public_evidence_context(db, assessment_id, executions)
+    serialized_findings = [serialize_finding(finding, transcripts) for finding in findings]
     paths = derive_paths(serialized_findings, target_address=target.scope_domain_ip)
     if paths:
         paths = narrate_paths(paths)
@@ -1961,6 +2055,7 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
     source = provenance(row, executions)
     secrets = known_secrets(db, assessment_id)
     try:
+        objectives = objective_result(db, row)
         reporter.generate_html_report(
             target.scope_domain_ip,
             redact(row.objective, secrets),
@@ -1974,8 +2069,10 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
             attack_paths=redact(paths, secrets),
             provenance=source,
             campaign=redact(campaign, secrets),
-            objective_result=objective_result(db, row),
-            framework_report=redact(framework.snapshot(db, row), secrets),
+            objective_result=explain_objective_result(objectives),
+            framework_report=redact(framework.snapshot(db, row, executions=executions, objectives=objectives), secrets),
+            plan=redact(row.plan or [], secrets),
+            plan_explanations=redact(explain_plan(row.plan or [], row.scenario), secrets),
         )
         claim_workflow(db, row, revision_at_start)
         version = archive_report(db, assessment_id, path, source)

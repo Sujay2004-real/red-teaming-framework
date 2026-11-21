@@ -23,10 +23,7 @@ import shlex
 from urllib.parse import urlsplit
 
 from modules.phases import preceding_plan_phase
-from modules.policy_engine import (
-    SESSION_AGGRESSIVE_COMMANDS, SESSION_SAFE_COMMANDS,
-    policy_engine,
-)
+from modules.policy_engine import policy_engine
 
 # Caps. A credential-rich engagement must not turn one phase into hundreds of
 # near-identical steps, and every step still costs a human approval.
@@ -37,7 +34,7 @@ MAX_LATERAL_STEPS = 6
 MAX_IMPACT_STEPS = 6
 # Session commands proposed per open session. Enough to characterise the host,
 # small enough to review in one pass.
-MAX_SESSION_COMMANDS = 3
+MAX_SESSION_COMMANDS = 5
 
 LOOT_REFERENCE_RE = re.compile(r'\$\$loot:(?P<id>\d+)\$\$')
 FOOTHOLD_REFERENCE_RE = re.compile(r'\$\$foothold:(?P<id>\d+)\$\$')
@@ -208,6 +205,28 @@ def _secret_placeholder(row):
     return loot_reference(row.get('id'))
 
 
+def _credential_check(row, host, enumerate_smb=False):
+    """Use service-appropriate flags; SMB enumeration is not an SSH feature."""
+    protocol = _nxc_protocol(row.get('service'))
+    command = (f"nxc {protocol} {host} -u {shlex.quote(row['username'])} "
+               f"{_secret_flag(row)} {_secret_placeholder(row)} --no-bruteforce")
+    if enumerate_smb and protocol == 'smb':
+        command += ' --shares --sessions'
+    return command
+
+
+def _session_commands(row):
+    """Collect kernel facts through command shells, keeping Windows commands compatible."""
+    identity = ' '.join(str(row.get(key) or '') for key in ('kind', 'username', 'privilege', 'evidence')).lower()
+    if row.get('kind') in ('cmd', 'powershell') or any(
+            marker in identity for marker in ('nt authority\\', 'windows', 'administrator')):
+        return ('whoami', 'hostname', 'systeminfo')
+    return ('id', 'whoami', 'hostname', 'uname -r', 'cat /etc/os-release')
+
+
+COMMAND_SHELL_KINDS = {'session', 'shell', 'cmd', 'powershell'}
+
+
 def draft_credential_validation_plan(loot, target, authorized_scopes, aggressive=False):
     """Prove that each recovered credential actually authenticates.
 
@@ -242,8 +261,7 @@ def draft_credential_validation_plan(loot, target, authorized_scopes, aggressive
                                    'credential_validation'))
                 continue
         protocol = _nxc_protocol(service)
-        command = ('nxc ' + protocol + ' ' + host + ' -u ' + user + ' ' + _secret_flag(row) + ' '
-                   + secret + ' --shares --no-bruteforce')
+        command = _credential_check(row, host, enumerate_smb=True)
         valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                      expected_tool='nxc', aggressive=True)
         if valid:
@@ -310,7 +328,7 @@ def post_exploitation_steps(footholds, loot, hosts, target, authorized_scopes, a
         return [], ['Post-exploitation enumeration through a foothold runs only in aggressive lab mode.']
 
     open_footholds = [row for row in footholds if row.get('state') == 'open']
-    if open_footholds:
+    if any(row.get('kind') in COMMAND_SHELL_KINDS | {'meterpreter'} for row in open_footholds):
         command = 'msfconsole -q -x "sessions -l; exit"'
         valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                      expected_tool='msfconsole', aggressive=True)
@@ -319,14 +337,13 @@ def post_exploitation_steps(footholds, loot, hosts, target, authorized_scopes, a
                                'List the Metasploit sessions the exploitation phase opened before '
                                'acting on any of them.', 'post_exploitation'))
 
-    session_commands = list(SESSION_SAFE_COMMANDS) + list(SESSION_AGGRESSIVE_COMMANDS)
     for row in open_footholds:
-        if row.get('kind') != 'session' or not str(row.get('remote_id') or '').isdigit():
+        if row.get('kind') not in COMMAND_SHELL_KINDS or not str(row.get('remote_id') or '').isdigit():
             continue
         # The session id is not a secret, and the msf script validator needs a
         # literal digit for -i, so it is written concretely rather than masked.
         session = str(row['remote_id'])
-        for session_command in session_commands[:MAX_SESSION_COMMANDS]:
+        for session_command in _session_commands(row)[:MAX_SESSION_COMMANDS]:
             command = ('msfconsole -q -x "sessions -C \'' + session_command + '\' -i ' + session + '; exit"')
             valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                          expected_tool='msfconsole', aggressive=True)
@@ -345,13 +362,13 @@ def post_exploitation_steps(footholds, loot, hosts, target, authorized_scopes, a
             break
         host = row['host']
         protocol = _nxc_protocol(row.get('service'))
-        command = ('nxc ' + protocol + ' ' + host + ' -u ' + row['username'] + ' ' + _secret_flag(row)
-                   + ' ' + _secret_placeholder(row) + ' --shares')
+        command = _credential_check(row, host, enumerate_smb=True)
         valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                      expected_tool='nxc', aggressive=True)
         if valid:
             steps.append(_step('nxc', command,
-                               'Enumerate the shares and sessions reachable with the recovered credential for '
+                               ('Enumerate SMB shares and sessions with the recovered credential for '
+                                if protocol == 'smb' else 'Check service access with the recovered credential for ')
                                + row['username'] + ' on ' + host + '.', 'post_exploitation'))
 
     if not steps:
@@ -388,8 +405,7 @@ def draft_lateral_plan(footholds, loot, hosts, target, authorized_scopes, aggres
                          + row['username'] + ' against; it was proven on ' + str(row.get('host')) + ' only.')
             continue
         host = targets[0]
-        command = ('nxc ' + _nxc_protocol(row.get('service')) + ' ' + host + ' -u ' + row['username']
-                   + ' ' + _secret_flag(row) + ' ' + _secret_placeholder(row) + ' --shares --sessions')
+        command = _credential_check(row, host, enumerate_smb=True)
         valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                      expected_tool='nxc', aggressive=True)
         if valid:
@@ -401,14 +417,13 @@ def draft_lateral_plan(footholds, loot, hosts, target, authorized_scopes, aggres
     for row in pivots:
         if len(steps) >= MAX_LATERAL_STEPS or not validated or not known_hosts:
             break
-        inner = ('nxc smb ' + known_hosts[0] + ' -u ' + validated[0]['username'] + ' '
-                 + _secret_flag(validated[0]) + ' ' + _secret_placeholder(validated[0]) + ' --shares')
+        inner = _credential_check(validated[0], known_hosts[0], enumerate_smb=True)
         command = 'proxychains4 -q ' + inner
         valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                      expected_tool='proxychains4', aggressive=True)
         if valid:
             steps.append(_step('proxychains4', command,
-                               'Route the follow-up SMB enumeration through the foothold on '
+                               'Route the follow-up service check through the foothold on '
                                + str(row.get('host')) + ' instead of originating it from the operator host.',
                                'lateral_movement'))
 
@@ -440,21 +455,26 @@ def draft_impact_plan(footholds, loot, hosts, target, authorized_scopes, aggress
     for row in footholds:
         if row.get('state') != 'open' or len(steps) >= MAX_IMPACT_STEPS:
             continue
-        if row.get('kind') == 'session' and str(row.get('remote_id') or '').isdigit():
-            for module in ('post/linux/gather/enum_system', 'post/windows/gather/enum_system'):
-                command = ('msfconsole -q -x "use ' + module + '; set SESSION ' + str(row['remote_id'])
-                           + '; run -z; sessions -l; exit"')
+        if row.get('kind') in COMMAND_SHELL_KINDS and str(row.get('remote_id') or '').isdigit():
+            for session_command in _session_commands(row):
+                if len(steps) >= MAX_IMPACT_STEPS:
+                    break
+                command = (f'msfconsole -q -x "sessions -C \'{session_command}\' '
+                           f'-i {row["remote_id"]}; exit"')
                 valid, _, _ = policy_engine.validate_command(command, authorized_scopes,
                                                              expected_tool='msfconsole', aggressive=True)
                 if valid:
                     steps.append(_step('msfconsole', command,
                                        'Collect the system facts that prove control of ' + str(row.get('host'))
                                        + ' through the open session, as the objective evidence.', 'impact'))
-                    break
 
     for row in [item for item in loot if item.get('validated')][:MAX_IMPACT_STEPS]:
         if len(steps) >= MAX_IMPACT_STEPS:
             break
+        if not any(name in str(row.get('service') or '').lower() for name in REMOTE_EXEC_SERVICES):
+            notes.append('Credential dumping is not supported for ' + str(row.get('service') or 'unknown')
+                         + ' on ' + str(row.get('host')) + '; retained as service-access evidence only.')
+            continue
         host = row['host']
         if _secret_flag(row) == '-H':
             command = ('impacket-secretsdump -hashes ' + _secret_placeholder(row) + ' '
@@ -472,6 +492,8 @@ def draft_impact_plan(footholds, loot, hosts, target, authorized_scopes, aggress
     for row in _usable_loot(loot):
         if len(steps) >= MAX_IMPACT_STEPS:
             break
+        if _nxc_protocol(row.get('service')) != 'smb':
+            continue
         host = row['host']
         command = ('smbclient //' + host + '/C$ -U ' + row['username'] + '%'
                    + _secret_placeholder(row) + ' -c ls')

@@ -69,6 +69,7 @@ Thumbs.db
 red-teaming-framework/
 
 # Local temp artifacts
+tmp/
 .tmp_pptx/
 output/
 .runlogs/

@@ -94,25 +94,51 @@ def evidence_digest(payload):
 
 
 def protect_execution(execution, secrets=()):
-    raw = original(execution)
     state = inspect(execution)
     projection = getattr(execution, '_protected_projection', {})
+    required = set(secrets)
+    protected_values = getattr(execution, '_protected_secrets', frozenset())
+    if (execution.raw_encrypted
+            and execution.raw_encrypted == getattr(execution, '_protected_ciphertext', None)
+            and execution.evidence_sha256 == getattr(execution, '_protected_digest', None)
+            and all(getattr(execution, key) == projection.get(key) for key in RAW_FIELDS)
+            and required.issubset(protected_values)):
+        if execution.live_output != getattr(execution, '_protected_live_output', None):
+            execution.live_output = redact(execution.live_output or '', protected_values)
+            execution._protected_live_output = execution.live_output
+        return set(protected_values)
+
+    raw = original(execution)
+    raw_changed = False
     for key in RAW_FIELDS:
         if state.attrs[key].history.has_changes() and getattr(execution, key) != projection.get(key):
-            raw[key] = getattr(execution, key) or ''
-    values = set(secrets) | credential_values(raw.get('stdout', '') + '\n' + raw.get('stderr', ''))
-    execution.raw_encrypted = seal(raw)
-    execution.evidence_sha256 = evidence_digest(raw)
+            value = getattr(execution, key) or ''
+            if raw.get(key, '') != value:
+                raw[key] = value
+                raw_changed = True
+    values = required | credential_values(raw.get('stdout', '') + '\n' + raw.get('stderr', ''))
+    ciphertext_changed = state.attrs.raw_encrypted.history.has_changes()
+    if raw_changed or not execution.raw_encrypted:
+        execution.raw_encrypted = seal(raw)
+    if (raw_changed or ciphertext_changed or not execution.evidence_sha256
+            or state.attrs.evidence_sha256.history.has_changes()):
+        execution.evidence_sha256 = evidence_digest(raw)
     for key in RAW_FIELDS:
         setattr(execution, key, redact(raw.get(key, ''), values))
     execution._protected_projection = {key: getattr(execution, key) for key in RAW_FIELDS}
     execution.live_output = redact(execution.live_output or '', values)
+    # Session-local memoization contains public projections and recognized
+    # values, never a decrypted transcript or a cross-request/global cache.
+    execution._protected_ciphertext = execution.raw_encrypted
+    execution._protected_digest = execution.evidence_sha256
+    execution._protected_secrets = frozenset(values)
+    execution._protected_live_output = execution.live_output
     return values
 
 
 def known_secrets(db, assessment_id):
     from database import Loot
-    return {decrypt_required(row.secret_encrypted) for row in db.query(Loot).filter_by(assessment_id=assessment_id)
+    return {decrypt_required(row.secret_encrypted) for row in db.query(Loot.secret_encrypted).filter_by(assessment_id=assessment_id)
             if row.secret_encrypted}
 
 
@@ -121,13 +147,24 @@ def protect_pending(db):
     from database import Assessment, ToolExecution, ExecutionAttempt, Finding, FindingReview, Foothold, Loot, EngagementHost, Recommendation, ReportVersion
     supported = (Assessment, ToolExecution, ExecutionAttempt, Finding, FindingReview, Foothold, Loot, EngagementHost, Recommendation, ReportVersion)
     pending = [row for row in set(db.new) | set(db.dirty) if isinstance(row, supported)]
+    protected_fields = (*RAW_FIELDS, 'raw_encrypted', 'evidence_sha256')
+    # Lease/status/cursor updates contain no new evidence. Do not load or
+    # decrypt large originals merely because their owning row is dirty.
+    pending = [row for row in pending if not isinstance(row, ToolExecution)
+               or inspect(row).pending
+               or any(inspect(row).attrs[key].history.has_changes()
+                      for key in (*protected_fields, 'live_output'))]
     cache = {}
     for row in pending:
         aid = row.id if isinstance(row, Assessment) else row.assessment_id
         if aid not in cache:
             cache[aid] = known_secrets(db, aid) if aid else set()
         if isinstance(row, ToolExecution):
-            cache[aid].update(protect_execution(row, cache[aid]))
+            state = inspect(row)
+            if state.pending or any(state.attrs[key].history.has_changes() for key in protected_fields):
+                cache[aid].update(protect_execution(row, cache[aid]))
+            else:
+                row.live_output = redact(row.live_output or '', cache[aid])
     for row in pending:
         aid = row.id if isinstance(row, Assessment) else row.assessment_id
         if isinstance(row, Assessment) and row.plan and cache[aid]:
