@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="200" viewBox="0 0 1200 200" role="img" aria-labelledby="title description">
+  <title id="title">From authorized scope to a versioned report</title>
+  <desc id="description">Scope the target, review the plan, approve each command, execute through a local worker or SSH, analyze the evidence, and publish a versioned report with retest support.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#55748d"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="200" rx="16" fill="#0a121c"/>
+  <g stroke="#55748d" stroke-width="2" marker-end="url(#arrow)">
+    <path d="M 187 100 H 206"/><path d="M 385 100 H 404"/>
+    <path d="M 583 100 H 602"/><path d="M 781 100 H 800"/>
+    <path d="M 979 100 H 998"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif">
+    <g transform="translate(20 35)">
+      <rect width="166" height="130" rx="12" fill="#121e2b" stroke="#2a3a4b"/>
+      <text x="18" y="30" fill="#38d0bb" font-size="12" font-weight="700" letter-spacing="2">01 / SCOPE</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Set the scope</text>
+      <text x="18" y="91" fill="#a2b3c3" font-size="14">Target + permission</text>
+      <text x="18" y="112" fill="#a2b3c3" font-size="14">Engagement rules</text>
+    </g>
+    <g transform="translate(218 35)">
+      <rect width="166" height="130" rx="12" fill="#121e2b" stroke="#2a3a4b"/>
+      <text x="18" y="30" fill="#38d0bb" font-size="12" font-weight="700" letter-spacing="2">02 / PLAN</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Review the plan</text>
+      <text x="18" y="91" fill="#a2b3c3" font-size="14">Versioned scenario</text>
+      <text x="18" y="112" fill="#a2b3c3" font-size="14">or adaptive plan</text>
+    </g>
+    <g transform="translate(416 35)">
+      <rect width="166" height="130" rx="12" fill="#153a34" stroke="#38d0bb"/>
+      <text x="18" y="30" fill="#69e0cf" font-size="12" font-weight="700" letter-spacing="2">03 / APPROVE</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Keep control</text>
+      <text x="18" y="91" fill="#bdded8" font-size="14">One command</text>
+      <text x="18" y="112" fill="#bdded8" font-size="14">per approval</text>
+    </g>
+    <g transform="translate(614 35)">
+      <rect width="166" height="130" rx="12" fill="#121e2b" stroke="#2a3a4b"/>
+      <text x="18" y="30" fill="#38d0bb" font-size="12" font-weight="700" letter-spacing="2">04 / EXECUTE</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Run the worker</text>
+      <text x="18" y="91" fill="#a2b3c3" font-size="14">Local execution</text>
+      <text x="18" y="112" fill="#a2b3c3" font-size="14">or Kali over SSH</text>
+    </g>
+    <g transform="translate(812 35)">
+      <rect width="166" height="130" rx="12" fill="#121e2b" stroke="#2a3a4b"/>
+      <text x="18" y="30" fill="#38d0bb" font-size="12" font-weight="700" letter-spacing="2">05 / ANALYZE</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Read evidence</text>
+      <text x="18" y="91" fill="#a2b3c3" font-size="14">Findings + reviews</text>
+      <text x="18" y="112" fill="#a2b3c3" font-size="14">Optional AI assist</text>
+    </g>
+    <g transform="translate(1010 35)">
+      <rect width="166" height="130" rx="12" fill="#121e2b" stroke="#2a3a4b"/>
+      <text x="18" y="30" fill="#38d0bb" font-size="12" font-weight="700" letter-spacing="2">06 / REPORT</text>
+      <text x="18" y="61" fill="#e9f0f6" font-size="18" font-weight="650">Publish + retest</text>
+      <text x="18" y="91" fill="#a2b3c3" font-size="14">Versioned HTML</text>
+      <text x="18" y="112" fill="#a2b3c3" font-size="14">Evidence history</text>
+    </g>
+  </g>
+</svg>

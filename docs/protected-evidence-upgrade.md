@@ -1,89 +1,58 @@
-# Protected evidence and workflow upgrades
+# Upgrade and recovery
 
-The November 2 backend fixes add migration `0005_protected_workflows`. Deploy
-the matching API and worker code together. Application startup runs the schema
-migration and evidence backfill before accepting traffic or starting embedded
-jobs. External workers wait for both schema head and completion of that
-backfill before claiming work. Keep the existing `REDTEAM_SECRET_KEY` or
-`data/.secret_key`; the same key
-must be available to the API and every worker. Back up the database, report
-directory and key together before upgrading. This development validation used
-temporary databases; it did not upgrade the operator's active database.
+[Deployment](deployment.md) · [Security model](priority_security_fixes.md)
 
-## Evidence storage and access
+## Upgrade an existing installation
 
-Execution stdout, stderr and the approved command have encrypted originals.
-Completed attempt archives retain separate encrypted originals. Ordinary
-execution records, live output, attempt snapshots, generated findings and
-report output contain redacted evidence. SHA-256 provenance uses the original
-stdout/stderr pair, not its redacted projection. Internal campaign parsers and
-verification can inspect originals; provider analysis receives redacted input.
-Known recovered credentials in plans become resolvable `$$loot:<id>$$`
-references. Redaction of execution records does not alter the command executed.
+1. Drain execution work and back up the database, reports and matching
+   `REDTEAM_SECRET_KEY` or `data/.secret_key` together.
+2. Upgrade the API and worker code together. Keep the same encryption key
+   available to both services.
+3. Start the API. It applies migrations through `0006_framework`, adopts legacy
+   evidence and retires legacy public report files after a successful transaction.
+4. Check `GET /ready` and worker heartbeats. External workers wait for schema
+   readiness and protected-evidence backfill before claiming jobs.
 
-Redaction covers recognized Hydra, NetExec, Metasploit credential tables,
-hashdump and shadow output, labeled credentials/tokens, private keys, URL
-credentials and known recovered values (including common escaped forms).
-It does not classify every arbitrary unlabelled string as a secret. Executable
-plan source retains operator-authored probe payloads; use loot references for
-credentials instead of typing new secrets into command text.
+Generate a new report for a redacted public export. Restricted legacy versions
+retain their encrypted original bytes and digest; previously downloaded files
+and backups retain their original contents.
 
-Live output publishes complete redacted lines. It withholds unfinished lines
-and stops at the existing buffer limit rather than exposing partial credentials
-or dropping the table headers needed to recognize them. The completed execution
-retains the executor's bounded original output, including cancellation evidence.
+## What is retained
 
-The following operator-authenticated routes provide explicit original access:
-
-| Request | Result |
+| Data | Stored or displayed form |
 | --- | --- |
-| `POST /assessments/{id}/executions/{execution_id}/evidence/reveal` | Original command, stdout, stderr, attempt and evidence hash |
-| Same route with `?attempt=N` | Original archived attempt |
-| `POST /assessments/{id}/reports/{version_id}/reveal` | Restricted legacy report as an attachment |
-| `GET /assessments/{id}/loot/{loot_id}/reveal` | Existing recovered-credential reveal |
+| Approved command, stdout and stderr | Encrypted originals |
+| Completed attempts | Separate encrypted archives |
+| UI, live output, findings, providers and public reports | Redacted projections |
+| Evidence provenance | SHA-256 of the original stdout/stderr pair |
+| Published reports | Immutable versions behind a committed current pointer |
 
-Each successful reveal first commits a durable `evidence_access` audit record
-in the recommendation history, then returns a response with `Cache-Control:
-no-store`. Authentication uses the existing operator key; invalid operator keys
-return 401. Missing/wrong encryption keys or unreadable ciphertext return 409
-and never overwrite an original with an
-empty value. There is no separate role system in this single-operator app.
+Live output publishes complete redacted lines within its buffer bound.
+Recovered plan credentials use `$$loot:<id>$$` references. Redaction does not
+change the command that executed or classify every arbitrary string as a secret.
 
-## Existing evidence and reports
+## Original evidence access
 
-Startup backfills existing execution and attempt originals, redacts derived
-text and retires pre-upgrade HTML reports. Retired reports keep their original
-digest and encrypted bytes; their public files are removed after the database
-transaction succeeds. Cleanup retries on startup if interrupted. Historical
-download routes return 409 for restricted versions. Generate a new report to
-obtain a redacted public download. Previously downloaded files and backups are
-outside this migration and still contain their original content.
+Administrator credentials, including the bootstrap operator key, can reveal
+execution originals, archived attempts, recovered credentials and restricted
+legacy reports. Named viewer/operator credentials cannot reveal originals.
+Each successful reveal commits an `evidence_access` audit and returns
+`Cache-Control: no-store`; wrong keys or unreadable originals return 409.
 
-## Workflow conflicts
+See the [API reference](api-reference.md) for reveal routes and request formats.
 
-An assessment has a workflow revision in addition to its editable plan version.
-Plan edits, approvals, cancellations, execution completion, campaign ingestion,
-promotion, analysis, phase drafting, autopilot and report publication coordinate
-through this revision. Competing writes receive 409 and must reload. No scanner
-command is retried automatically in response to a workflow conflict.
+## Recovery and conflicts
 
-Analysis saves findings, verification, campaign evidence and phase advancement
-in one transaction. An exception restores the earlier state. Report rendering
-uses a unique staging file and publishes only after validating its starting
-revision. Current downloads resolve the committed immutable report pointer;
-the old mutable `report_{id}.html` pathname is no longer the current-report API.
-Autopilot's local phase transition is atomic; its advisory provider result is
-saved separately only if that committed state is still current.
+| Symptom | Action |
+| --- | --- |
+| Lost operator key | Set `REDTEAM_API_KEY` through the documented deployment configuration |
+| Original reveal returns 409 | Restore the matching encryption key; changing the operator key does not recover it |
+| `/ready` returns 503 | Inspect migration/startup logs and the configured worker heartbeat |
+| Mutation returns 409 | Reload and review the latest plan/workflow revision before retrying |
+| Legacy report download returns 409 | Generate a new redacted report, or use an administrator original reveal |
 
-Host promotion requires an owned host, host-wide permission within the parent
-scope and no overlap with exclusions. URL/path/port-only permission cannot
-authorize a child whose default recon plan scans the whole host. Promotion
-retains the parent's restrictions and refuses duplicate concurrent requests.
+Analysis commits findings and phase state atomically. Slow provider/report
+results are revision-checked before publication; existing report versions remain
+immutable. A workflow conflict never automatically re-approves a scanner command.
 
-## Deployment and verification
-
-See [deployment](deployment.md) for shared storage/key configuration and the
-[API reference](api-reference.md) for public and audited evidence routes.
-The [testing guide](testing.md) records the 412-test full backend run, the later
-59-test focused run, one passing worker-startup regression and 24 frontend
-tests. These checks used isolated storage, not the operator's live database.
+Use [testing](testing.md) for the current release verification commands.

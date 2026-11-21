@@ -1,25 +1,26 @@
-# Documentation index
+# Guides
 
-These maintained guides describe release 4.0.0. The schema head is
-`0006_framework`; source code and migrations remain authoritative for runtime
-behavior.
+[← Product overview and quick start](../README.md)
 
-- [Project README](../README.md): product overview and quick start.
-- [Framework operation](framework.md): scenarios, dependencies, roles, workers,
-  detection telemetry, cleanup, retests and extension APIs.
-- [Deployment](deployment.md): Docker/native setup, keys, networking and SSH.
-- [API reference](api-reference.md): routes, authentication and request behavior.
-- [Backend technical reference](backend_technical_reference.md): components,
-  persistence and workflow.
-- [Evidence upgrade](protected-evidence-upgrade.md): migration, protected
-  originals and legacy reports.
-- [Security controls](priority_security_fixes.md): enforced checks and practical
-  limits.
-- [Testing](testing.md): release verification commands and boundaries.
-- [Frontend guide](../frontend/README.md): UI architecture and development.
-- [Changelog](../CHANGELOG.md): release history.
+Start with the task you need to complete.
 
-Demo engagements, generated PDFs, presentations, evaluation fixtures and dated
-project reports are intentionally excluded from the published repository. Keep
-deployment-specific authorization letters and assessment evidence outside the
-source tree.
+| Task | Guide | Covers |
+| --- | --- | --- |
+| **Get running** | [Deployment](deployment.md) | Docker/native setup, provider configuration, networking and Kali SSH |
+| **Run an assessment** | [Operator workflow](framework.md) | Plans, approvals, evidence, campaign controls and retests |
+| **Develop and verify** | [Testing](testing.md) | Backend tests, frontend checks and image validation |
+
+<details>
+<summary><strong>API, architecture, security, and upgrades</strong></summary>
+
+| Reference | Use it for |
+| --- | --- |
+| [API](api-reference.md) | Authentication, routes, request examples and conflicts |
+| [Backend](backend_technical_reference.md) | Modules, persistence, workers, evidence and implementation bounds |
+| [Frontend](../frontend/README.md) | UI source layout and development conventions |
+| [Security model](priority_security_fixes.md) | Scope checks, credentials, verification and evidence access |
+| [Upgrade and recovery](protected-evidence-upgrade.md) | Shared keys, migration, protected originals and legacy reports |
+
+</details>
+
+[Release history](../CHANGELOG.md) · [License](../LICENSE)

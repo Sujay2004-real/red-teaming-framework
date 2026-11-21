@@ -5,12 +5,14 @@ See the [README](../README.md) for a short startup guide and
 
 ## Development Docker stack
 
-Run `docker compose up --build -d` from the repository root. Development Compose
+Use Docker with Compose 2.24+. Run `docker compose up --build -d` from the repository root. Development Compose
 builds the scanner stage for the backend, exposes API port 8000 and Vite port
 5173, and mounts source code. It contains no target services.
 
 `backend/.env` is optional and loaded by development Compose. Copy
-[the example](../backend/.env.example) if needed. Data persists in
+[the example](../backend/.env.example) if needed, and set `REDTEAM_API_KEY` there
+to choose your own operator key. Otherwise, first startup prints a generated
+key in `docker compose logs backend`. Data persists in
 `data_volume`. `docker compose down` keeps volumes; `down -v` removes them,
 including the database, key and reports.
 
@@ -49,18 +51,40 @@ your deployment's secret mechanism, explicitly inject the same key into
 
 ## Native development
 
-Use Python 3.12 and install `backend/requirements-dev.txt` in a virtual
-environment. Start Uvicorn from `backend/` so relative data paths agree:
+Use **Python 3.12** and **Node.js 22**, the CI baselines. From the repository
+root, start the backend in a virtual environment:
+
+<details>
+<summary><strong>Windows PowerShell</strong></summary>
 
 ```powershell
-Set-Location -LiteralPath 'C:\path\to\red-teaming-framework\backend'
+Set-Location -LiteralPath .\backend
 python -m venv venv
-.\venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
 .\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Run `npm ci` and `npm run dev` from `frontend/` in another terminal.
-Node.js 22 is the CI baseline; the frontend uses React 19 and Vite 8.
+</details>
+
+<details>
+<summary><strong>Linux / macOS</strong></summary>
+
+```sh
+cd backend
+python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+```
+
+</details>
+
+In another terminal, start the frontend from the repository root:
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
 
 Native startup reads environment variables, not `.env` automatically.
 Use PowerShell `$env:NAME = 'value'`, shell `export NAME=value`, or Uvicorn's
@@ -91,24 +115,13 @@ Trailing slashes do not count as an endpoint change.
 
 ### Provider presets in the UI
 
-Open **Settings → AI provider**, choose a provider, paste its API key and click
-**Save configuration**. The UI supplies a default model and endpoint. The model
-is editable; **Endpoint settings** exposes the base URL. Existing custom
-endpoints and saved model choices are preserved on load.
+Open **Settings → AI provider**, choose OpenAI, Anthropic, Gemini, OpenRouter,
+Groq or **Custom / OpenAI-compatible**, then paste a key and save. Presets supply
+an editable model and endpoint, with links to the provider's key page.
 
-| Preset | Default model | Endpoint reference |
-| --- | --- | --- |
-| OpenAI (ChatGPT) | `gpt-5.4-mini` | [OpenAI model documentation](https://developers.openai.com/api/docs/models/gpt-5.4-mini) |
-| Anthropic (Claude) | `claude-sonnet-4-6` | [Claude OpenAI compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk) |
-| Google Gemini | `gemini-3.8-flash` | [Gemini OpenAI compatibility](https://ai.google.dev/gemini-api/docs/openai) |
-| OpenRouter | `openrouter/auto` | [OpenRouter developer platform](https://openrouter.ai/developers) |
-| Groq | `openai/gpt-oss-120b` | [Groq OpenAI compatibility](https://console.groq.com/docs/openai) |
-
-Each preset links to its provider's key page. For Anthropic, use a workspace API
-key. Model access and API usage depend on the provider account. Choose
-**Custom / OpenAI-compatible** for a gateway or another service. Choosing
-**Local only (no API key)** and saving clears the provider connection and its
-stored key. Presets do not make external requests until an AI feature is used.
+Choose **Local only (no API key)** and save to clear the provider connection.
+External requests begin when an AI feature is used. Existing custom endpoints
+and saved model choices are preserved on load.
 
 The operator key controls application access; the Fernet key decrypts credentials
 and evidence. Changing one does not rotate the other.
@@ -146,9 +159,9 @@ switch to local execution. The command allowlist still applies, so arbitrary
 `sudo` prefixes are not a general workaround. Configure the VM account and
 tool permissions appropriately.
 
-The SSH tmux lock is process-local. Multiple workers must not share the same
-pane without a cross-process ownership mechanism. Queue capacity and VM pane
-ownership are separate concerns.
+Workers sharing the database use execution leases to coordinate ownership of
+the same SSH host/port/account. Queue capacity and remote-session ownership
+remain separate concerns.
 
 ## Upgrades and recovery
 

@@ -4,9 +4,8 @@ The API version is 4.0.0. Paths below are relative to the backend base URL
 (`http://localhost:8000` for development, `http://localhost:8080/api` behind
 production Nginx).
 
-The [framework API reference](framework.md#api-reference) documents scenario
-versions, previews, controls, cleanup, telemetry, retests, workers and team
-credentials added in 4.0. The assessment routes below remain available.
+For the UI workflow, see the [operator guide](framework.md). This reference
+covers assessment, scenario, worker and team routes in one place.
 
 ## Authentication and transport
 
@@ -168,6 +167,71 @@ Original reveals commit an `evidence_access` audit record before returning
 data and set `Cache-Control: no-store`. The legacy report reveal is an
 attachment rather than inline HTML. Missing/wrong encryption keys return 409.
 See [evidence access and migration](protected-evidence-upgrade.md).
+
+## Scenarios and campaign controls
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/framework/techniques` | Installed technique versions and input schemas |
+| GET | `/framework/scenarios?offset=0&limit=30` | Built-in and workspace scenario versions |
+| GET | `/framework/scenarios/{id}/{version}` | Export a definition |
+| POST | `/framework/scenarios` | Publish an immutable definition |
+| POST | `/framework/preview` | Bind inputs, check policy and inspect commands/tools |
+| POST | `/framework/assessments` | Create a scenario campaign |
+| GET | `/assessments/{id}/framework` | Workflow, cleanup and detection state |
+| POST | `/assessments/{id}/control` | Pause, resume, stop or complete |
+| POST | `/assessments/{id}/cleanup` | Record review for an executed node/attempt |
+| POST | `/assessments/{id}/telemetry` | Import up to 100 events per batch |
+| GET | `/assessments/{id}/framework/events` | Paginated framework history |
+| POST | `/assessments/{id}/retest` | Create a fresh run with matching inputs |
+| GET | `/assessments/{id}/framework/compare/{baseline}` | Compare matching analyzed runs |
+
+Preview/create body: `scenario_id`, `version`, `target_id`, `bindings` and
+optional `objective`. Control body: `workflow_revision`, `action` and `note`.
+Cleanup body: `workflow_revision`, `node_id` and `note`. Use the latest returned
+revision; stale mutations return 409. Revisions can advance by more than one.
+
+<details>
+<summary><strong>Detection telemetry payload</strong></summary>
+
+```json
+{
+  "workflow_revision": 4,
+  "events": [
+    {
+      "execution_id": 4,
+      "attempt": 1,
+      "source": "security-tool-export",
+      "external_id": "source-event-id",
+      "event_type": "alert",
+      "observed_at": "2026-11-21T12:00:00Z",
+      "summary": "Describe the actual recorded event"
+    }
+  ]
+}
+```
+
+`event_type` is `alert`, `observation` or `reviewed_no_alert`. References must
+match a finished current attempt in this assessment. The service adds its
+evidence hash. Timestamps need a timezone and must lie between execution start
+and current time. Source/event IDs are deduplicated; the campaign limit is
+2,000 events. Retries do not inherit earlier detection results. First-alert
+delay uses the supplied event timestamp, not measured analyst-response time.
+
+</details>
+
+## Team and workers
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/framework/workers` | Worker heartbeats, local tools and active jobs |
+| GET | `/team/me` | Current credential identity and role |
+| GET | `/team/credentials` | Administrator credential inventory |
+| POST | `/team/credentials` | Create a named credential; key returned once |
+| DELETE | `/team/credentials/{id}` | Revoke a credential |
+
+Named roles are `viewer`, `operator` and `admin`. Only key digests are stored.
+Roles share one workspace; use separate deployments for client/tenant isolation.
 
 ## Common responses
 

@@ -1,6 +1,6 @@
 # Backend technical reference
 
-Updated November 10, 2026 for release 4.0.0 and schema `0006_framework`.
+Reference for release 4.0.0 and schema `0006_framework`.
 This guide explains the implemented behavior.
 
 ## 1. What the backend does
@@ -232,8 +232,7 @@ destructive cleanup.
 | Autopilot iterations | 25 |
 | Default execution concurrency | 2, configurable within 1-8 |
 
-The [testing guide](testing.md) records the 412-test full backend run, subsequent
-focused checks and 24 frontend tests. Those checks used isolated storage and
-mocked executors. Live tool compatibility and Docker deployment are separate
-validation tasks. The shared SSH pane also needs cross-process ownership before
-multiple workers can safely use it.
+Use [testing](testing.md) for the current verification commands and CI workflow.
+Tests use isolated storage and mocked executors; live tool compatibility is a
+deployment check. Database-backed execution leases prevent workers sharing the
+same database from concurrently owning an SSH host/port/account.

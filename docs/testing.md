@@ -1,8 +1,7 @@
 # Testing and validation
 
-Use isolated test data. Automated tests mock scanner/provider behavior unless a
-test explicitly says otherwise; they do not establish security coverage for a
-real target.
+Use an active Python 3.12 virtual environment and Node.js 22, the CI baselines.
+Tests use isolated data and mock scanner/provider behavior unless stated otherwise.
 
 ## Backend
 
@@ -16,13 +15,9 @@ python -m pip install -r backend/requirements-dev.txt
 python -m pytest backend/tests -q -p no:cacheprovider
 ```
 
-Tests use temporary databases, encryption keys and authenticated clients.
-Important suites cover policy refusal paths, scope inheritance, durable jobs,
-cancellation, migrations, evidence protection, report publication, scenarios,
-campaign controls, objectives, credentials and worker leases.
-
-To avoid writing test state into the application database, set an isolated
-database and secret key when running custom scripts or interactive checks.
+Suites cover policy, scope, jobs, cancellation, migrations, evidence protection,
+reports, scenarios, credentials and worker leases. For custom scripts, use an
+isolated database and secret key.
 
 ## Frontend
 
@@ -39,17 +34,16 @@ npm run lint
 npm run build
 ```
 
-Vitest and Testing Library cover UI and request behavior with mocked backend
-responses. A passing frontend suite is not proof of backend reachability or
-scanner compatibility.
+Vitest and Testing Library cover component, request and state behavior with
+mocked backend responses.
 
 ## Compose and images
 
 From the repository root:
 
 ```sh
-REDTEAM_API_KEY=validation-key docker compose -f docker-compose.yml config
-REDTEAM_API_KEY=validation-key docker compose -f docker-compose.prod.yml config
+REDTEAM_API_KEY=validation-key docker compose -f docker-compose.yml config --quiet
+REDTEAM_API_KEY=validation-key docker compose -f docker-compose.prod.yml config --quiet
 docker build --target api -t redteam-api:check ./backend
 docker build --target scanner -t redteam-scanner:check ./backend
 docker build -f frontend/Dockerfile.prod -t redteam-frontend:check ./frontend
@@ -59,16 +53,13 @@ In PowerShell, set `$env:REDTEAM_API_KEY = 'validation-key'` before the Compose
 commands. Building the scanner image requires network access to its pinned tool
 sources.
 
-## Authorized deployment checks
+## CI and runtime checks
 
-Before production use, verify the actual environment separately:
+[GitHub Actions](../.github/workflows/ci.yml) runs backend tests, frontend
+tests/lint/build, Compose validation and API/scanner/frontend image builds.
+Use the current [workflow run](https://github.com/Sujay2004-real/red-teaming-framework/actions)
+for release evidence.
 
-- database backup/restore and preservation of `REDTEAM_SECRET_KEY`;
-- API and worker readiness at migration `0006_framework`;
-- browser origin, reverse proxy and operator authentication;
-- worker access to only the authorized target networks;
-- installed scanner versions and SSH host-key verification;
-- cancellation, report download and cleanup/retest workflows.
-
-Record the release tag, commit SHA, environment and exact authorization scope
-with deployment evidence. Never treat unit-test counts as target findings.
+Live scanner compatibility, SSH, provider connectivity and target reachability
+are separate [deployment checks](deployment.md). Passing unit tests do not
+establish coverage for an assessment target.
