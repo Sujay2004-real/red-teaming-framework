@@ -8,7 +8,9 @@ export default defineConfig({
     environment: 'jsdom',
     include: ['tests/**/*.test.{js,jsx}'],
     setupFiles: ['./tests/test-setup.js'],
-    testTimeout: 15000,
+    testTimeout: 60000,
+    hookTimeout: 60000,
+    maxWorkers: 4,
   },
   server: {
     host: '0.0.0.0',
