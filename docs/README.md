@@ -9,6 +9,7 @@ Start with the task you need to complete.
 | **Get running** | [Deployment](deployment.md) | Docker/native setup, provider configuration, networking and Kali SSH |
 | **Run an assessment** | [Operator workflow](framework.md) | Plans, approvals, evidence, campaign controls and retests |
 | **Develop and verify** | [Testing](testing.md) | Backend tests, frontend checks and image validation |
+| **Publish it publicly** | [Free hosting](free-hosting.md) | What a live host can run, and free ways to expose the stack |
 
 <details>
 <summary><strong>API, architecture, security, and upgrades</strong></summary>

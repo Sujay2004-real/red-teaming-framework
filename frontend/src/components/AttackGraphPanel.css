@@ -1,0 +1,606 @@
+/* Attack-path graph. The panel inherits the operator workspace palette (dark
+   graphite, evidence-green accent) so the graph reads as part of the report
+   rather than a diagram bolted onto it. Severity colours match the finding
+   chips in workspace.css, so a Critical node here is the same red as a
+   Critical row in the findings table. */
+
+.attack-graph-panel {
+  --graph-surface: var(--surface, #222528);
+  --graph-line: var(--line, #303336);
+  --graph-muted: var(--muted, #a4a7ab);
+}
+
+.attack-graph-count {
+  align-self: flex-start;
+  padding: 5px 10px;
+  border: 1px solid var(--graph-line);
+  border-radius: 8px;
+  color: var(--graph-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.attack-graph-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 264px) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+/* Filters --------------------------------------------------------------- */
+
+.attack-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--graph-line);
+}
+
+.attack-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.attack-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--severity-border, #4b5054);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--severity-fg, #c0c5c8);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.attack-filter-chip:hover:not(:disabled) {
+  background: var(--severity-bg, #2b2e31);
+  color: var(--severity-fg, #c0c5c8);
+}
+
+.attack-filter-chip[aria-pressed='true'] {
+  background: var(--severity-bg, #2b2e31);
+  border-color: var(--severity-fg, #c0c5c8);
+}
+
+.attack-filter-chip b {
+  color: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: .75;
+}
+
+.attack-filter-chip.severity-Critical { --severity-fg: #f3b3c0; --severity-bg: #482e39; --severity-border: #835864; }
+.attack-filter-chip.severity-High { --severity-fg: #f3c6aa; --severity-bg: #493729; --severity-border: #866247; }
+.attack-filter-chip.severity-Medium { --severity-fg: #e8dfb1; --severity-bg: #403e2b; --severity-border: #6f704c; }
+.attack-filter-chip.severity-Low { --severity-fg: #c6d7f0; --severity-bg: #2d3a4e; --severity-border: #597596; }
+
+.attack-filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--graph-muted);
+}
+
+.attack-filter-field select,
+.attack-filter-field input {
+  min-height: 32px;
+  padding: 6px 9px;
+  border: 1px solid #3b3f43;
+  border-radius: 8px;
+  background: var(--surface, #222528);
+  color: var(--ink, #efefeb);
+  font-size: 12px;
+  max-width: 220px;
+}
+
+.attack-filter-search input { min-width: 190px; }
+
+.attack-filter-field select:focus-visible,
+.attack-filter-field input:focus-visible {
+  outline: 2px solid var(--accent, #d2eda8);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+
+.attack-filter-summary {
+  margin: 10px 0 14px;
+  color: var(--graph-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+
+
+.attack-path-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.attack-path-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    'name total'
+    'meta total'
+    'meter meter';
+  gap: 2px 10px;
+  width: 100%;
+  min-height: 0;
+  padding: 11px 13px;
+  text-align: left;
+  justify-content: stretch;
+  background: transparent;
+  color: var(--ink, #efefeb);
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  font-weight: 500;
+}
+
+.attack-path-item:hover:not(:disabled) {
+  background: #232629;
+  border-color: #454a4e;
+}
+
+.attack-path-item.is-active {
+  background: #232b26;
+  border-color: #5c6f4c;
+}
+
+.attack-path-name {
+  grid-area: name;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attack-path-meta {
+  grid-area: meta;
+  color: var(--graph-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.attack-path-total {
+  grid-area: total;
+  align-self: center;
+  color: var(--accent, #d2eda8);
+  font-size: 15px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+
+.attack-path-meter {
+  grid-area: meter;
+  display: block;
+  height: 3px;
+  margin-top: 8px;
+  border-radius: 3px;
+  background: #2f3336;
+  overflow: hidden;
+}
+
+.attack-path-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent, #d2eda8);
+  opacity: .7;
+}
+
+.attack-path-item.is-active .attack-path-meter > i { opacity: 1; }
+
+/* Stage ----------------------------------------------------------------- */
+
+.attack-graph-stage { min-width: 0; }
+
+.attack-graph-narrative {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--graph-line);
+  border-left: 3px solid #4c6b47;
+  border-radius: 10px;
+  background: #1c1f22;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.attack-graph-source {
+  display: block;
+  margin-top: 8px;
+  color: var(--graph-muted);
+  font-size: 11px;
+}
+
+.attack-graph {
+  height: 430px;
+  border: 1px solid var(--graph-line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--canvas, #111214);
+  /* React Flow's own tokens, mapped onto the workspace palette. */
+  --xy-background-color: #14171a;
+  --xy-background-pattern-color: #30353a;
+  --xy-edge-stroke: #6c777b;
+  --xy-edge-stroke-width: 1.6;
+  --xy-edge-label-color: #ccd3d6;
+  --xy-edge-label-background-color: #1a1c1e;
+  --xy-handle-background-color: #6c777b;
+  --xy-handle-border-color: #14171a;
+  --xy-controls-button-background-color: #222528;
+  --xy-controls-button-background-color-hover: #2c3134;
+  --xy-controls-button-color: #d8dad9;
+  --xy-controls-button-color-hover: #efefeb;
+  --xy-controls-button-border-color: #3b3f43;
+  --xy-controls-box-shadow: none;
+}
+
+.attack-graph .react-flow__controls-button {
+  border-radius: 6px;
+  margin: 2px;
+}
+
+.attack-graph .react-flow__attribution {
+  background: transparent;
+  font-size: 9px;
+}
+
+.attack-graph .react-flow__attribution a { color: #5d6669; }
+
+/* Edges ----------------------------------------------------------------- */
+
+.attack-graph .react-flow__edge.attack-edge-origin .react-flow__edge-path {
+  stroke: #7f8c86;
+  stroke-width: 1.6;
+}
+
+.attack-graph .react-flow__edge.attack-edge-correlated .react-flow__edge-path {
+  stroke: #6f7b8a;
+  stroke-width: 1.4;
+  stroke-dasharray: 5 5;
+  opacity: .85;
+}
+
+.attack-graph .react-flow__edge-text {
+  fill: #bcc5c8;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.attack-graph .react-flow__edge-textbg { fill: #1a1c1e; }
+
+/* Nodes ----------------------------------------------------------------- */
+
+.attack-node {
+  box-sizing: border-box;
+  width: 252px;
+  padding: 10px 12px 11px;
+  border: 1px solid var(--severity-border, #4b5054);
+  border-left: 3px solid var(--severity-fg, #c6d7f0);
+  border-radius: 10px;
+  background: var(--graph-surface);
+  color: var(--ink, #efefeb);
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.attack-node:hover { background: #272b2e; }
+
+.attack-node.is-hub {
+  background: #262a2d;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .04);
+}
+
+.attack-node.is-picked {
+  border-color: var(--accent, #d2eda8);
+  box-shadow: 0 0 0 1px var(--accent, #d2eda8);
+}
+
+/* A search narrows attention without removing anything: the unmatched nodes
+   stay in place, readable but quiet, so the hit keeps its context. */
+.attack-node.is-dimmed {
+  opacity: .32;
+  filter: saturate(.5);
+}
+
+.attack-node.severity-Critical { --severity-fg: #f3b3c0; --severity-bg: #482e39; --severity-border: #835864; }
+.attack-node.severity-High { --severity-fg: #f3c6aa; --severity-bg: #493729; --severity-border: #866247; }
+.attack-node.severity-Medium { --severity-fg: #e8dfb1; --severity-bg: #403e2b; --severity-border: #6f704c; }
+.attack-node.severity-Low { --severity-fg: #c6d7f0; --severity-bg: #2d3a4e; --severity-border: #597596; }
+
+.attack-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.attack-node-severity {
+  padding: 3px 7px;
+  border: 1px solid var(--severity-border);
+  border-radius: 5px;
+  background: var(--severity-bg);
+  color: var(--severity-fg);
+  font-size: 9.5px;
+  font-weight: 650;
+  letter-spacing: .02em;
+}
+
+.attack-node-id {
+  color: var(--graph-muted);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.attack-node-title {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.35;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.attack-node-endpoint {
+  display: block;
+  margin: 7px 0 0;
+  color: var(--graph-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.attack-node-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--graph-muted);
+}
+
+.attack-node-score b {
+  color: var(--ink, #efefeb);
+  font-variant-numeric: tabular-nums;
+}
+
+.attack-node-verify {
+  padding: 2px 6px;
+  border: 1px solid #3f4d52;
+  border-radius: 5px;
+  background: #304449;
+  color: #c1d4d4;
+  font-size: 9.5px;
+}
+
+.attack-node-verify.verified {
+  border-color: #728f56;
+  background: #31492d;
+  color: #d0e9b9;
+}
+
+.attack-node-verify.refuted {
+  border-color: #835864;
+  background: #482e39;
+  color: #f3b3c0;
+}
+
+.attack-graph .react-flow__handle.attack-handle {
+  width: 6px;
+  height: 6px;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--graph-line);
+  background: #6c777b;
+}
+
+/* Legend, caveat and detail -------------------------------------------- */
+
+.attack-graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  margin-top: 12px;
+  color: var(--graph-muted);
+  font-size: 11px;
+}
+
+.attack-graph-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.attack-legend-swatch {
+  width: 9px;
+  height: 9px;
+  border: 1px solid var(--severity-border);
+  border-radius: 2px;
+  background: var(--severity-bg);
+}
+
+.attack-legend-swatch.severity-Critical { --severity-bg: #482e39; --severity-border: #835864; }
+.attack-legend-swatch.severity-High { --severity-bg: #493729; --severity-border: #866247; }
+.attack-legend-swatch.severity-Medium { --severity-bg: #403e2b; --severity-border: #6f704c; }
+.attack-legend-swatch.severity-Low { --severity-bg: #2d3a4e; --severity-border: #597596; }
+
+.attack-legend-line {
+  width: 18px;
+  height: 0;
+  border-top: 1.6px solid #7f8c86;
+}
+
+.attack-legend-line.dashed {
+  border-top-style: dashed;
+  border-top-color: #6f7b8a;
+}
+
+.attack-graph-caveat {
+  margin: 10px 0 0;
+  color: var(--graph-muted);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.attack-node-detail {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--graph-line);
+  border-radius: 10px;
+  background: #1c1f22;
+}
+
+.attack-node-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.attack-node-detail code {
+  display: block;
+  margin-top: 7px;
+  color: var(--graph-muted);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.attack-node-detail p { margin: 7px 0 0; font-size: 11.5px; }
+
+.attack-node-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.severity-pill {
+  padding: 3px 7px;
+  border: 1px solid var(--severity-border, #4b5054);
+  border-radius: 5px;
+  background: var(--severity-bg, #2b2e31);
+  color: var(--severity-fg, #c0c5c8);
+  font-size: 9.5px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.severity-pill.severity-Critical { --severity-fg: #f3b3c0; --severity-bg: #482e39; --severity-border: #835864; }
+.severity-pill.severity-High { --severity-fg: #f3c6aa; --severity-bg: #493729; --severity-border: #866247; }
+.severity-pill.severity-Medium { --severity-fg: #e8dfb1; --severity-bg: #403e2b; --severity-border: #6f704c; }
+.severity-pill.severity-Low { --severity-fg: #c6d7f0; --severity-bg: #2d3a4e; --severity-border: #597596; }
+
+/* The same findings as text: the graph is not readable by a screen reader. */
+
+.attack-graph-list { margin-top: 14px; }
+
+.attack-graph-list summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink, #efefeb);
+}
+
+.attack-graph-list ol {
+  margin: 10px 0 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attack-graph-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* The text list doubles as navigation: selecting a row focuses its node. */
+.attack-graph-list-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink, #efefeb);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.attack-graph-list-link:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent, #d2eda8);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.attack-graph-list code {
+  color: var(--graph-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.attack-graph-empty {
+  margin: 0;
+  padding: 26px 20px;
+  border: 1px dashed var(--graph-line);
+  border-radius: 12px;
+  color: var(--graph-muted);
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* Responsive ------------------------------------------------------------ */
+
+@media (max-width: 900px) {
+  .attack-graph-layout { grid-template-columns: minmax(0, 1fr); }
+  .attack-path-list { flex-direction: row; overflow-x: auto; padding-bottom: 4px; }
+  .attack-path-list > li { flex: 0 0 210px; }
+  .attack-graph { height: 360px; }
+}
+
+@media (max-width: 600px) {
+  .attack-graph { height: 300px; }
+  .attack-node { width: 220px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attack-node,
+  .attack-path-item { transition: none; }
+}
+
+@media print {
+  .attack-graph { height: auto; min-height: 320px; }
+  .attack-graph .react-flow__controls,
+  .attack-graph .react-flow__attribution { display: none; }
+}

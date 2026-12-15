@@ -295,6 +295,36 @@ def test_summary_and_live_reads_do_not_select_encrypted_transcripts(workspace, s
     assert all('assessments.plan' not in sql.replace('assessments.plan_version', '') for sql in selects)
 
 
+def test_findings_list_uses_one_aggregate_and_skips_review_reads_for_empty_pages(workspace, statements):
+    client, sessions = workspace
+    assessment = create(client)
+    with sessions() as db:
+        db.add(Finding(assessment_id=assessment['id'], fingerprint='example', title='Example', severity='Low'))
+        db.commit()
+    path = f"/assessments/{assessment['id']}/findings"
+
+    statements.clear()
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    reads = [' '.join(sql.split()) for sql in statements]
+    findings_reads = [sql for sql in reads if 'FROM findings ' in sql]
+    assert len(findings_reads) == 2  # Grouped counts and page rows, no separate total.
+    assert sum('GROUP BY findings.severity' in sql for sql in findings_reads) == 1
+    review_read, = [sql for sql in reads if 'FROM finding_reviews ' in sql]
+    assert all(f'finding_reviews.{field}' not in review_read
+               for field in ('due_date', 'justification', 'comments', 'retest_evidence', 'updated_at'))
+
+    statements.clear()
+    response = client.get(path, params={'offset': 1})
+    assert response.status_code == 200, response.text
+    assert response.json() == {'items': [], 'total': 1, 'severity_counts': {'Low': 1}, 'offset': 1, 'limit': 30}
+    assert not any('finding_reviews' in sql for sql in statements)
+
+    response = client.get(path, params={'severity': 'Critical'})
+    assert response.status_code == 200, response.text
+    assert response.json() == {'items': [], 'total': 0, 'severity_counts': {}, 'offset': 0, 'limit': 30}
+
+
 def test_scenario_snapshot_reuses_its_objective_evaluation(workspace, monkeypatch):
     from test_framework import create as create_scenario
     client, _ = workspace

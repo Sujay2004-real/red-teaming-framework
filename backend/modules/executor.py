@@ -177,7 +177,14 @@ class Executor:
                 stderr = f'{notice}\n{stderr}'.strip()
             return {'tool': tool, 'command': command, 'stdout': stdout, 'stderr': stderr, 'return_code': return_code, 'duration_ms': elapsed()}
         except Exception as exc:
-            return {'tool': tool, 'command': command, 'stdout': _truncate(stdout_chunks, 'stdout'), 'stderr': str(exc), 'return_code': -1, 'duration_ms': elapsed()}
+            error = str(exc)
+            if process is None and isinstance(exc, FileNotFoundError):
+                error = (f'Local worker could not start {tool}. Check that its executable is installed '
+                         f'and on the worker PATH. No scan was run. {exc}')
+            elif process is None and isinstance(exc, NotImplementedError):
+                error = ('The local worker event loop does not support subprocesses. No scan was run. '
+                         'See the native startup instructions in docs/deployment.md.')
+            return {'tool': tool, 'command': command, 'stdout': _truncate(stdout_chunks, 'stdout'), 'stderr': error, 'return_code': -1, 'duration_ms': elapsed()}
         finally:
             # A client disconnect cancels this coroutine, and CancelledError is a
             # BaseException that no except clause here catches, so the scanner

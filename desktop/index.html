@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; frame-src 'self' about:; base-uri 'none'; form-action 'none'">
+  <title>Control Center Desktop</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="viewer.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Control Center Desktop</h1>
+      <p id="mode">Assessment report and evidence review</p>
+    </div>
+    <button id="open" type="button">Open saved file</button>
+  </header>
+  <main>
+    <section id="backend" hidden aria-labelledby="backend-title">
+      <h2 id="backend-title">Published reports</h2>
+      <form id="connection">
+        <label>Backend URL <input id="address" type="url" value="http://127.0.0.1:8000" required></label>
+        <label>Operator key <input id="key" type="password" autocomplete="off" required></label>
+        <button>Connect</button>
+      </form>
+      <p>Your key is kept only until you close the app.</p>
+      <div id="catalog" hidden>
+        <label>Assessment <select id="assessments"></select></label>
+        <div id="pagination">
+          <button id="previous" type="button">Previous</button>
+          <span id="page"></span>
+          <button id="next" type="button">Next</button>
+        </div>
+        <label>Report version <select id="reports"></select></label>
+        <button id="view" type="button" disabled>View report</button>
+      </div>
+    </section>
+    <p id="status" role="status" aria-live="polite">Choose a saved HTML report or a JSON, TXT, or LOG evidence file.</p>
+    <section id="preview" aria-labelledby="preview-title" hidden>
+      <h2 id="preview-title"></h2>
+      <div id="document"></div>
+    </section>
+  </main>
+</body>
+</html>

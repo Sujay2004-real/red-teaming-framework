@@ -913,6 +913,47 @@ def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
     return result
 
 
+@app.get('/assessments/{assessment_id}/attack-paths', dependencies=PROTECTED)
+def get_attack_paths(assessment_id: int, db: Session = Depends(get_db)):
+    """The assessment's findings as one graph, grouped by the origin they share.
+
+    The report derives its paths from the same function, so what the dashboard
+    draws is what the report will say. Narratives here are the deterministic
+    ones: a dashboard read must not spend provider tokens or wait on a model,
+    which keeps the AI narrative a report-time decision.
+
+    Paths are built from the serialized findings, not the raw rows, because
+    origin_key() needs the endpoint the operator sees - the same input the
+    report feeds it - and because a finding without an id cannot be cited by
+    a narrative.
+    """
+    row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
+    if not row:
+        raise HTTPException(404, 'Assessment not found')
+    target = db.query(Target).filter(Target.id == row.target_id).first()
+    if not target:
+        raise HTTPException(404, 'Target not found')
+    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).options(
+        load_only(*PUBLIC_EXECUTION_COLUMNS)).order_by(ToolExecution.step_index).all()
+    findings = db.query(Finding).filter(Finding.assessment_id == assessment_id).order_by(Finding.priority_score.desc()).all()
+    transcripts = public_evidence_context(db, assessment_id, executions)
+    serialized = [serialize_finding(finding, transcripts) for finding in findings]
+    paths = derive_paths(serialized, target_address=target.scope_domain_ip)
+    if paths:
+        paths = narrate_paths(paths)
+    # A finding can quote a recovered credential in its evidence, and this
+    # response is rendered in a browser, so it leaves through the same
+    # redaction the report uses.
+    secrets = known_secrets(db, assessment_id)
+    return {
+        'assessment_id': assessment_id,
+        'target': target.scope_domain_ip,
+        'finding_count': len(serialized),
+        'path_count': len(paths),
+        'paths': redact(paths, secrets),
+    }
+
+
 def running_executions(db, assessment_ids=None):
     """Execution rows a command is still writing to, stale ones excluded.
 
