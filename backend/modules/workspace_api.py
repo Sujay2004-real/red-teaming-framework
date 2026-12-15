@@ -75,15 +75,18 @@ def findings(assessment_id: int, offset: int = Query(0, ge=0), limit: int = Quer
         query = query.filter(Finding.verification == ('' if verification == 'unverified' else verification))
     if tool:
         query = query.filter(Finding.source_tools.contains('"' + tool + '"'))
-    total = query.count()
-    # Aggregate the filtered result before pagination; the severity chart must
-    # describe the whole matching set, rather than just the visible 30 rows.
+    # Both counts describe the whole filtered set, not just the current page.
     severity_counts = dict(query.with_entities(Finding.severity, func.count(Finding.id)).group_by(Finding.severity).all())
     fields = ('id', 'fingerprint', 'title', 'severity', 'endpoint', 'parameter', 'priority_score', 'confidence_score', 'verification', 'source_tools', 'phase')
     rows = query.with_entities(*(getattr(Finding, key) for key in fields)).order_by(Finding.priority_score.desc(), Finding.id).offset(offset).limit(limit).all()
-    reviews = {r.fingerprint: r for r in db.query(FindingReview).filter_by(assessment_id=assessment_id).filter(FindingReview.fingerprint.in_([r.fingerprint for r in rows])).all()}
-    return {'items': [{k: getattr(r, k) for k in fields} | {'review': review_data(reviews.get(r.fingerprint))} for r in rows],
-            'total': total, 'severity_counts': severity_counts, 'offset': offset, 'limit': limit}
+    reviews = {}
+    if rows:
+        review_rows = db.query(FindingReview.fingerprint, FindingReview.status, FindingReview.owner).filter_by(
+            assessment_id=assessment_id).filter(FindingReview.fingerprint.in_([r.fingerprint for r in rows])).all()
+        reviews = {fingerprint: {'status': status, 'owner': owner} for fingerprint, status, owner in review_rows}
+    default_review = {'status': 'open', 'owner': ''}
+    return {'items': [{k: getattr(r, k) for k in fields} | {'review': reviews.get(r.fingerprint, default_review)} for r in rows],
+            'total': sum(severity_counts.values()), 'severity_counts': severity_counts, 'offset': offset, 'limit': limit}
 
 
 @router.get('/assessments/{assessment_id}/findings/{finding_id}')

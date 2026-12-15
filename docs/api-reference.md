@@ -143,6 +143,11 @@ Promotion also requires owned state, host-wide parent authorization and no
 excluded-scope overlap. URL/path/port-only permissions are insufficient.
 Concurrent duplicate promotions return 409.
 
+The findings list includes only `status` and `owner` in each item's `review`.
+Use the finding detail endpoint for the full review, including comments, due
+date, justification and retest evidence. `total` and `severity_counts` cover
+all matching findings before pagination.
+
 Finding review statuses are `open`, `in_progress`, `resolved`,
 `accepted_risk` and `reopened`. Accepted risk requires justification;
 resolution requires retest evidence. A finding absent in another run is

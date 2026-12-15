@@ -91,6 +91,26 @@ Use PowerShell `$env:NAME = 'value'`, shell `export NAME=value`, or Uvicorn's
 optional `--env-file` support with its dotenv dependency installed.
 Installing Python dependencies does not install scanner binaries.
 
+### Local scans on Windows (no VM)
+
+Select **Configuration → Execution mode → Local / Docker container** for a native
+worker. This option uses the machine running the worker, not necessarily the
+machine displaying the UI. Neither Docker nor SSH is required for native mode.
+
+Check the executable for the scan you plan to approve from the PowerShell session
+that will start the worker. For example, `Get-Command curl.exe` checks HTTP header
+inspection and `Get-Command nmap.exe` checks Nmap. If Nmap is missing, install the
+[official Windows distribution](https://nmap.org/download.html#windows) or, if
+already installed, add its installation directory to the worker account's `PATH`.
+After changing `PATH`, open a new PowerShell session and start the worker there.
+The framework preview reports whether each required tool is visible to the worker;
+a missing tool is a setup issue, not a negative scan result.
+
+If an installed tool instead reports that the event loop does not support
+subprocesses, use the single-process Windows backend command above without
+`--reload` or multiple Uvicorn workers. This is separate from a tool starting
+successfully and reporting an unreachable target or an OS permission error.
+
 ## Configuration
 
 | Setting | Default or behavior |

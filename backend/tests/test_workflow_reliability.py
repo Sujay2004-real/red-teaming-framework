@@ -202,11 +202,24 @@ def test_summary_omits_evidence_and_review_requires_proof(workspace):
     prefix = f"/assessments/{assessment['id']}"
     page = client.get(prefix + '/findings?limit=1').json()
     assert page['total'] == 1 and 'evidence' not in page['items'][0]
+    assert page['items'][0]['review'] == {'status': 'open', 'owner': ''}
     assert 'plan' not in client.get('/catalog/assessments').json()['items'][0]
-    assert client.put(prefix + f'/findings/{fid}/review', json={'status': 'resolved'}).status_code == 422
-    assert client.put(prefix + f'/findings/{fid}/review', json={'status': 'accepted_risk'}).status_code == 422
-    response = client.put(prefix + f'/findings/{fid}/review', json={'status': 'resolved', 'retest_evidence': 'Retest passed', 'comment': 'Reviewed'})
-    assert response.status_code == 200 and len(response.json()['comments']) == 1
+    detail_path = prefix + f'/findings/{fid}'
+    assert client.put(detail_path + '/review', json={'status': 'resolved'}).status_code == 422
+    assert client.put(detail_path + '/review', json={'status': 'accepted_risk'}).status_code == 422
+    response = client.put(detail_path + '/review', json={
+        'status': 'resolved', 'owner': 'Reviewer', 'due_date': '2027-01-01',
+        'retest_evidence': 'Retest passed', 'comment': 'Reviewed',
+    })
+    assert response.status_code == 200
+    saved_review = response.json()
+    assert saved_review['retest_evidence'] == 'Retest passed'
+    assert saved_review['comments'][0]['text'] == 'Reviewed'
+    page = client.get(prefix + '/findings').json()
+    assert page['items'][0]['review'] == {'status': 'resolved', 'owner': 'Reviewer'}
+    detail = client.get(detail_path)
+    assert detail.status_code == 200
+    assert detail.json()['review'] == saved_review
     assert client.post('/workspace/reset').status_code == 200
 
 

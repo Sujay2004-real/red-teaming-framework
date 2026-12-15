@@ -1,0 +1,34 @@
+{
+  "name": "control-center-desktop",
+  "version": "4.0.0",
+  "description": "Read-only Windows viewer for assessment reports and saved evidence",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test reader.test.cjs",
+    "package:win": "electron-builder --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "42.11.18",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "org.redteamcontrolcenter.reviewer",
+    "productName": "Control Center Desktop",
+    "files": ["main.cjs", "preload.cjs", "reader.cjs", "index.html", "viewer.js", "style.css"],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": ["nsis", "portable"]
+    },
+    "nsis": {
+      "artifactName": "ControlCenter-Setup.exe",
+      "oneClick": false,
+      "allowElevation": false,
+      "runAfterFinish": false
+    },
+    "portable": {
+      "artifactName": "ControlCenter-Portable.exe"
+    }
+  }
+}
