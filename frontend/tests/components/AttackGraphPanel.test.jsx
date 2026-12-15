@@ -1,5 +1,5 @@
 import { beforeAll, expect, test } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import AttackGraphPanel from '../../src/components/AttackGraphPanel'
 import { buildPathGraph, originOf } from '../../src/lib/attackGraph'
@@ -122,7 +122,9 @@ test('node detail steps through the path and can isolate its endpoint', async ()
   const user = userEvent.setup()
   const { container } = render(<AttackGraphPanel paths={paths} />)
 
-  await user.click(container.querySelector('.react-flow__node'))
+  // fireEvent.click skips the mousedown that user-event sends with view = null,
+  // which d3-drag (React Flow's node dragging) cannot handle in jsdom.
+  fireEvent.click(container.querySelector('.react-flow__node'))
   expect(container.querySelector('.attack-node-detail')).toBeTruthy()
 
   await user.click(screen.getByRole('button', { name: 'Next finding' }))
