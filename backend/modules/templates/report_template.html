@@ -236,6 +236,18 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
 {% endif %}
 {% endif %}
 
+{% if coverage.total %}
+<h2>Test coverage</h2>
+<p><b>{{ coverage.counts.covered }} of {{ coverage.total }}</b> planned checks finished · {{ coverage.counts.failed }} failed to run · {{ coverage.counts.not_run }} never ran{% if coverage.counts.running %} · {{ coverage.counts.running }} in progress{% endif %}</p>
+<table>
+  <tr><th>#</th><th>Check</th><th>Phase</th><th>Result</th><th>Detail</th></tr>
+  {% for item in coverage['items'] %}
+  <tr><td>{{ item.step }}</td><td>{{ item.tool }}</td><td>{{ item.phase_label }}</td><td><b>{{ item.label }}</b></td><td>{{ item.reason }}</td></tr>
+  {% endfor %}
+</table>
+<p class="meta">{{ coverage.note }}</p>
+{% endif %}
+
 <h2>Remediation summary (ordered by priority)</h2>
 {% if findings %}
 <table>
@@ -277,8 +289,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
   <details open><summary>Evidence</summary><pre>{{ rendered_segments(transcript_segments(f.evidence, f.explanation.evidence, 'Observation')) }}</pre></details>
   {% if f.exploit_evidence %}<details open><summary>Verification evidence</summary><pre>{{ rendered_segments(transcript_segments(f.exploit_evidence, f.explanation.evidence, 'Verification')) }}</pre></details>{% endif %}
   <p><b>Verification meaning:</b> {{ f.explanation.verification_meaning }}</p>
-  <details open><summary>What each piece of evidence means</summary>{% for line in f.explanation.evidence %}{{ explained_line(line) }}{% else %}<p>No evidence text is recorded; no proof can be inferred.</p>{% endfor %}</details>
-  <details><summary>What the scores mean</summary>{% for score in f.explanation.scores %}<p><b>{{ score.label }}:</b> {{ score.meaning }}</p>{% endfor %}</details>
+  {% if not f.explanation.evidence %}<p class="meta">No evidence text is recorded; no proof can be inferred.</p>{% endif %}
   <p class="meta">{{ f.exploitation_example.label }}</p>
   <p><b>How this could be exploited:</b> {{ f.exploitation_example.example }}</p>
   <ol>{% for step in f.exploitation_example.attack_steps %}<li>{{ step }}</li>{% endfor %}</ol>
@@ -294,7 +305,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
 
 <div class="appendix"></div>
 <h2>Appendix: plan, commands and raw output</h2>
-<p class="meta">Supporting evidence for the findings above.</p>
+<p class="meta">Supporting evidence for the findings above. The app explains each output line under Activity.</p>
 
 {% if plan_explanations %}
 <h2>Plan: why each step is taken</h2>
@@ -330,9 +341,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
   <code>{{ e.command }}</code>
   <p><b>What this output means:</b> {{ e.explanation.summary }}</p>
   {% if e.explanation.observations %}
-  <p><b>What the highlighted output tells us:</b></p>
-  {% for line in e.explanation.observations %}{{ explained_line(line) }}{% endfor %}
-  {% if e.explanation.observation_count > e.explanation.observations|length %}<p class="meta">{{ e.explanation.observation_count }} observations recorded; all are explained in the output lines below.</p>{% endif %}
+  <ul>{% for line in e.explanation.observations %}<li>{{ line.meaning }}</li>{% endfor %}</ul>
   {% endif %}
   <p class="meta">{{ e.explanation.exit_meaning }}</p>
   <p class="meta"><b>Interpretation limits:</b> {{ e.explanation.limitation }}</p>
@@ -341,9 +350,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
     <pre>{{ rendered_segments(transcript_segments(e.stdout or 'No standard output returned.', e.explanation.output_highlights)) }}</pre>
     {% if e.stderr %}<pre>{{ rendered_segments(transcript_segments(e.stderr, e.explanation.output_highlights, 'stderr')) }}</pre>{% endif %}
   </details>
-  <details open><summary>What each output line means ({{ e.explanation.total_lines }} retained lines)</summary>
-    {% for line in e.explanation.lines %}{{ explained_line(line) }}{% else %}<p>{{ e.explanation.empty_output }}</p>{% endfor %}
-  </details>
+  {% if not e.explanation.total_lines %}<p>{{ e.explanation.empty_output }}</p>{% endif %}
   <p><b>Next review:</b> {{ e.explanation.next_step }}</p>
 </div>
 {% endfor %}

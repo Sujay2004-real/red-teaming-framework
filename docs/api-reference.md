@@ -159,6 +159,7 @@ resolution requires retest evidence. A finding absent in another run is
 | --- | --- | --- |
 | POST | `/assessments/{assessment_id}/report` | Stage and publish a report after revision validation |
 | GET | `/reports/{assessment_id}` | Current committed public report; 404 if unavailable |
+| GET | `/assessments/{assessment_id}/coverage` | Per-step result (`covered`, `failed`, `running`, `not_run`), reason and counts |
 | GET | `/assessments/{assessment_id}/reports` | Versions, digests, provenance and `restricted` flags |
 | GET | `/assessments/{assessment_id}/reports/{version_id}` | Historical public version; 409 for restricted legacy originals |
 | POST | `/assessments/{assessment_id}/reports/{version_id}/reveal` | Audited legacy-original attachment |

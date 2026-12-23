@@ -12,6 +12,12 @@ commands, and delivering evidence-backed reports. Runs with or without an AI pro
 
 <sub>Application preview with synthetic demo data.</sub>
 
+## See it in action
+
+![Animated walkthrough: assessment workspace, command plan, findings, test coverage with Save as PDF, and the finished report](docs/assets/demo.gif)
+
+<sub>Real application, synthetic data. No target was scanned.</sub>
+
 ## Quick start
 
 Install Docker with **Compose 2.24+**, then:
@@ -41,7 +47,7 @@ for host/LAN access, and [deployment](docs/deployment.md) for native setup, prod
 
 | Plan with context | Stay in control | Deliver evidence |
 | --- | --- | --- |
-| Engagement imports and versioned scenarios | Individual approvals, durable jobs, local or SSH execution | Redacted output, finding reviews, versioned HTML reports and retests |
+| Engagement imports and versioned scenarios | Individual approvals, durable jobs, local or SSH execution | Redacted output, finding reviews, test coverage, versioned HTML reports with PDF export, and retests |
 
 Choose a fixed scenario or an adaptive assessment. AI assists planning and
 analysis; execution always follows the reviewed scope and your approval.
@@ -53,6 +59,10 @@ analysis; execution always follows the reviewed scope and your approval.
 ### Findings and remediation
 
 ![Finding review with captured response headers, remediation, and ownership fields](docs/assets/evidence.png)
+
+### Test coverage
+
+![Coverage table separating checks that ran from ones that failed or never ran](docs/assets/coverage.png)
 
 ### Versioned reports
 

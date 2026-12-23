@@ -182,6 +182,17 @@ def execution_explanation(assessment_id: int, execution_id: int, offset: int = Q
     return {'execution_id': row.id, 'attempt': snapshot.get('attempt') or 1, 'evidence_sha256': digest, **explanation}
 
 
+@router.get('/assessments/{assessment_id}/coverage')
+def assessment_coverage(assessment_id: int, db: Session = Depends(get_db)):
+    from modules.coverage import coverage
+    from modules.framework import removed_indices
+    row = require_assessment(db, assessment_id)
+    executions = db.query(ToolExecution).filter_by(assessment_id=assessment_id).options(load_only(
+        ToolExecution.step_index, ToolExecution.tool_name, ToolExecution.state,
+        ToolExecution.return_code, ToolExecution.stderr)).all()
+    return coverage(row.plan, executions, removed_indices(row))
+
+
 @router.get('/assessments/{assessment_id}/reports')
 def report_versions(assessment_id: int, db: Session = Depends(get_db)):
     require_assessment(db, assessment_id, fields=(Assessment.id,))

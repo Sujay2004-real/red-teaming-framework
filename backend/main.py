@@ -2073,6 +2073,7 @@ def get_execution_evidence(assessment_id: int, execution_id: int, db: Session = 
 @app.post('/assessments/{assessment_id}/report', dependencies=PROTECTED)
 def generate_report(assessment_id: int, db: Session = Depends(get_db)):
     from modules.workspace_api import review_data
+    from modules.coverage import coverage
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
@@ -2141,6 +2142,7 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
             objective_result=explain_objective_result(objectives),
             framework_report=redact(framework.snapshot(db, row, executions=executions, objectives=objectives), secrets),
             plan=redact(row.plan or [], secrets),
+            coverage=redact(coverage(row.plan, executions, framework.removed_indices(row)), secrets),
             plan_explanations=redact(explain_plan(row.plan or [], row.scenario), secrets),
         )
         claim_workflow(db, row, revision_at_start)

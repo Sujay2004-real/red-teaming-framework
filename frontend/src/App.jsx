@@ -6,6 +6,7 @@ import { useAssessment } from './lib/useAssessment'
 import { useExecution } from './lib/useExecution'
 import { useRecommendations } from './lib/useRecommendations'
 import ReportVersions from './components/ReportVersions'
+import CoveragePanel from './components/CoveragePanel'
 import ScopePolicy from './components/ScopePolicy'
 import {
   API, HEALTH_POLL_MS,
@@ -693,6 +694,7 @@ function App() {
             {tab === 'Findings' && <FindingsPanel key={selected.id} assessment={selected} assessments={assessments} />}
             {tab === 'Attack paths' && <Suspense fallback={<div className="panel loading-panel" role="status"><div className="loading-mark" />Loading attack paths…</div>}><AttackPathsView key={selected.id} assessmentId={selected.id} revision={`${selected.status}:${selected.analyzed_phases?.length ?? 0}`} onOpenFinding={() => setTab('Findings')} /></Suspense>}
             {tab === 'Activity' && <><CrewPanel crew={crew} activeAgent={activeAgent} feed={feed} onClearFeed={() => setFeed([])} /><AuditTrailPanel assessmentId={selected.id} executions={selected.executions} /></>}
+            {tab === 'Report' && <CoveragePanel assessmentId={selected.id} revision={`${selected.status}-${selected.plan_version}-${selected.executions?.length || 0}`} />}
             {tab === 'Report' && <ReportVersions assessmentId={selected.id} status={selected.status} revision={reportRevision} />}
             {(tab === 'Overview' || tab === 'Report') && <ObjectiveEvidence result={selected.objective_result} />}
           </>}
