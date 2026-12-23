@@ -2072,6 +2072,7 @@ def get_execution_evidence(assessment_id: int, execution_id: int, db: Session = 
 
 @app.post('/assessments/{assessment_id}/report', dependencies=PROTECTED)
 def generate_report(assessment_id: int, db: Session = Depends(get_db)):
+    from modules.workspace_api import review_data
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
@@ -2110,7 +2111,12 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
     # The narrative is grounded - cited finding ids are verified to exist -
     # and falls back to the deterministic explanation without a provider.
     transcripts = public_evidence_context(db, assessment_id, executions)
-    serialized_findings = [serialize_finding(finding, transcripts) for finding in findings]
+    # Remediation tracking belongs in the deliverable: who owns each fix and
+    # where it stands when this immutable version is published.
+    reviews = {review.fingerprint: review_data(review) for review in
+               db.query(FindingReview).filter_by(assessment_id=assessment_id).all()}
+    serialized_findings = [{**serialize_finding(finding, transcripts),
+                            'review': reviews.get(finding.fingerprint) or review_data(None)} for finding in findings]
     paths = derive_paths(serialized_findings, target_address=target.scope_domain_ip)
     if paths:
         paths = narrate_paths(paths)

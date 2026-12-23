@@ -53,7 +53,10 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
   body{margin:0;max-width:none;font-size:11.5px}
   h2{page-break-after:avoid}
   .finding,.execution,.summary{page-break-inside:avoid;box-shadow:none}
-  details{open:true}
+  details::details-content{content-visibility:visible;height:auto}
+  .execution pre{max-height:none;overflow:visible}
+  .execution{page-break-inside:auto}
+  .page-end,.appendix{page-break-after:always;height:0}
   summary{display:none}
   details>div,details>pre{display:block !important}
   a{color:inherit;text-decoration:none}
@@ -89,6 +92,37 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
   <p><b>Engagement phases:</b> {% for p in phase_summary %}{% if p.steps %}{{ p.label }} — {{ p.steps }} step{{ 's' if p.steps != 1 }}{{ ', analyzed' if p.analyzed }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}</p>
   {% endif %}
 </div>
+
+<h2>Executive summary</h2>
+<div class="grid">
+  <div class="metric"><span class="n">{{ total_findings }}</span><span class="l">Findings</span></div>
+  <div class="metric"><span class="n severity Critical">{{ severity_counts.Critical }}</span><span class="l">Critical</span></div>
+  <div class="metric"><span class="n severity High">{{ severity_counts.High }}</span><span class="l">High</span></div>
+  <div class="metric"><span class="n severity Medium">{{ severity_counts.Medium }}</span><span class="l">Medium</span></div>
+  <div class="metric"><span class="n severity Low">{{ severity_counts.Low }}</span><span class="l">Low</span></div>
+</div>
+{% if total_findings %}
+<div class="sevbar">
+  {% if severity_counts.Critical %}<div class="sev-Critical" style="width:{{ (severity_counts.Critical / total_findings * 100)|round(1) }}%"></div>{% endif %}
+  {% if severity_counts.High %}<div class="sev-High" style="width:{{ (severity_counts.High / total_findings * 100)|round(1) }}%"></div>{% endif %}
+  {% if severity_counts.Medium %}<div class="sev-Medium" style="width:{{ (severity_counts.Medium / total_findings * 100)|round(1) }}%"></div>{% endif %}
+  {% if severity_counts.Low %}<div class="sev-Low" style="width:{{ (severity_counts.Low / total_findings * 100)|round(1) }}%"></div>{% endif %}
+</div>
+{% endif %}
+<p class="meta">Priority score (0–100) blends severity (40%), exploitability (25%), asset criticality (20%) and analyzer confidence (15%). Risk score is exploitability × impact × exposure (max 125).</p>
+{% if findings %}
+<h3>Fix these first</h3>
+<table>
+  <tr><th>#</th><th>Finding</th><th>Severity</th><th>Priority</th><th>Where</th><th>Status</th></tr>
+  {% for f in findings[:5] %}
+  <tr><td>{{ loop.index }}</td><td>{{ f.title }}</td><td><span class="severity {{f.severity}}">{{f.severity}}</span></td><td><b>{{f.priority_score}}</b></td><td>{{ f.endpoint or '—' }}</td><td>{{ (f.review.status if f.review else 'open')|replace('_', ' ') }}</td></tr>
+  {% endfor %}
+</table>
+{% if findings|length > 5 %}<p class="meta">{{ findings|length - 5 }} more in the remediation summary.</p>{% endif %}
+{% else %}
+<p>No findings were identified. A failed or skipped command is not evidence that the target is clean; check the audit trail.</p>
+{% endif %}
+<div class="page-end"></div>
 
 {% if objective_result.criteria %}
 <section>
@@ -128,45 +162,6 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
 {% if analysis_mode %}
 <div class="mode-note"><b>Analysis mode:</b> {{ 'AI provider analysis (an external model correlated the scanner outputs)' if analysis_mode == 'ai-provider' else 'Deterministic local analyzer (per-tool parsers correlated the scanner outputs; no AI provider was involved)' }}. Findings should be weighed accordingly.</div>
 {% endif %}
-
-{% if plan_explanations %}
-<h2>Plan: why each step is taken</h2>
-{% for explanation in plan_explanations %}
-<div class="execution">
-  <h3>Step {{ loop.index }} · {{ explanation.tool }} · {{ explanation.phase|replace('_', ' ') }}</h3>
-  <code>{{ explanation.command }}</code>
-  {% if explanation.reason %}<p><b>Planner/operator rationale:</b> {{ explanation.reason }}</p>{% endif %}
-  <p><b>Purpose:</b> {{ explanation.purpose }}</p>
-  <p><b>Why this check:</b> {{ explanation.why }}</p>
-  <p><b>Why this phase:</b> {{ explanation.phase_meaning }}</p>
-  {% if explanation.prerequisites %}<ul>{% for prerequisite in explanation.prerequisites %}<li>{{ prerequisite }}</li>{% endfor %}</ul>{% endif %}
-  <p><b>Expected output:</b> {{ explanation.expected_output }}</p>
-  <p><b>Interpretation limits:</b> {{ explanation.limitation }}</p>
-  <p><b>How this guides the next step:</b> {{ explanation.next_step }}</p>
-  {% if plan[loop.index0].enabled is sameas false %}<p class="meta">Disabled step.</p>{% endif %}
-  {% if not executions|selectattr('step_index', 'equalto', loop.index0)|list %}<p class="meta">No execution is recorded for this plan position. Expected output is a description of the check, not observed evidence.</p>{% endif %}
-  <details><summary>Command argument meanings</summary><table class="command-parts"><tr><th>Argument</th><th>Meaning</th></tr>{% for part in explanation.command_parts %}<tr><td><code>{{ part.token }}</code></td><td>{{ part.meaning }}</td></tr>{% endfor %}</table></details>
-</div>
-{% endfor %}
-{% endif %}
-
-<h2>Executive summary</h2>
-<div class="grid">
-  <div class="metric"><span class="n">{{ total_findings }}</span><span class="l">Findings</span></div>
-  <div class="metric"><span class="n severity Critical">{{ severity_counts.Critical }}</span><span class="l">Critical</span></div>
-  <div class="metric"><span class="n severity High">{{ severity_counts.High }}</span><span class="l">High</span></div>
-  <div class="metric"><span class="n severity Medium">{{ severity_counts.Medium }}</span><span class="l">Medium</span></div>
-  <div class="metric"><span class="n severity Low">{{ severity_counts.Low }}</span><span class="l">Low</span></div>
-</div>
-{% if total_findings %}
-<div class="sevbar">
-  {% if severity_counts.Critical %}<div class="sev-Critical" style="width:{{ (severity_counts.Critical / total_findings * 100)|round(1) }}%"></div>{% endif %}
-  {% if severity_counts.High %}<div class="sev-High" style="width:{{ (severity_counts.High / total_findings * 100)|round(1) }}%"></div>{% endif %}
-  {% if severity_counts.Medium %}<div class="sev-Medium" style="width:{{ (severity_counts.Medium / total_findings * 100)|round(1) }}%"></div>{% endif %}
-  {% if severity_counts.Low %}<div class="sev-Low" style="width:{{ (severity_counts.Low / total_findings * 100)|round(1) }}%"></div>{% endif %}
-</div>
-{% endif %}
-<p class="meta">Priority score (0–100) blends severity (40%), exploitability (25%), asset criticality (20%) and analyzer confidence (15%). Risk score is exploitability × impact × exposure (max 125).</p>
 
 {% if attack_paths %}
 <h2>Finding correlations</h2>
@@ -244,7 +239,7 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
 <h2>Remediation summary (ordered by priority)</h2>
 {% if findings %}
 <table>
-  <tr><th>#</th><th>Finding</th><th>Severity</th><th>Priority</th><th>Where</th><th>Reported by</th></tr>
+  <tr><th>#</th><th>Finding</th><th>Severity</th><th>Priority</th><th>Where</th><th>Reported by</th><th>Owner</th><th>Status</th><th>Due</th></tr>
   {% for f in findings %}
   <tr>
     <td>{{ loop.index }}</td>
@@ -253,9 +248,13 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
     <td><b>{{f.priority_score}}</b></td>
     <td>{{ f.endpoint or '—' }}</td>
     <td>{{ f.source_tools|join(', ') }}</td>
+    <td>{{ (f.review.owner if f.review) or 'Unassigned' }}</td>
+    <td>{{ (f.review.status if f.review else 'open')|replace('_', ' ') }}</td>
+    <td>{{ (f.review.due_date if f.review) or '—' }}</td>
   </tr>
   {% endfor %}
 </table>
+<p class="meta">Owner, status and due date are as recorded when this version was generated.</p>
 {% else %}
 <p>No findings were identified.</p>
 {% endif %}
@@ -286,9 +285,37 @@ summary{cursor:pointer;font-weight:600;color:var(--accent);font-size:13px}
   <p><b>Required conditions:</b> {{ f.exploitation_example.preconditions }}</p>
   <p class="meta"><b>Connection to the evidence:</b> {{ f.exploitation_example.evidence_link }}</p>
   <p><b>Remediation:</b> {{ f.remediation }}</p>
+  {% if f.review %}<p><b>Owner:</b> {{ f.review.owner or 'Unassigned' }} · <b>Status:</b> {{ f.review.status|replace('_', ' ') }}{% if f.review.due_date %} · <b>Due:</b> {{ f.review.due_date }}{% endif %}</p>
+  {% if f.review.justification %}<p><b>Risk acceptance:</b> {{ f.review.justification }}</p>{% endif %}
+  {% if f.review.retest_evidence %}<p><b>Retest evidence:</b> {{ f.review.retest_evidence }}</p>{% endif %}{% endif %}
   <p><b>Retest:</b> {{ f.exploitation_example.retest }}</p>
 </div>
 {% endfor %}
+
+<div class="appendix"></div>
+<h2>Appendix: plan, commands and raw output</h2>
+<p class="meta">Supporting evidence for the findings above.</p>
+
+{% if plan_explanations %}
+<h2>Plan: why each step is taken</h2>
+{% for explanation in plan_explanations %}
+<div class="execution">
+  <h3>Step {{ loop.index }} · {{ explanation.tool }} · {{ explanation.phase|replace('_', ' ') }}</h3>
+  <code>{{ explanation.command }}</code>
+  {% if explanation.reason %}<p><b>Planner/operator rationale:</b> {{ explanation.reason }}</p>{% endif %}
+  <p><b>Purpose:</b> {{ explanation.purpose }}</p>
+  <p><b>Why this check:</b> {{ explanation.why }}</p>
+  <p><b>Why this phase:</b> {{ explanation.phase_meaning }}</p>
+  {% if explanation.prerequisites %}<ul>{% for prerequisite in explanation.prerequisites %}<li>{{ prerequisite }}</li>{% endfor %}</ul>{% endif %}
+  <p><b>Expected output:</b> {{ explanation.expected_output }}</p>
+  <p><b>Interpretation limits:</b> {{ explanation.limitation }}</p>
+  <p><b>How this guides the next step:</b> {{ explanation.next_step }}</p>
+  {% if plan[loop.index0].enabled is sameas false %}<p class="meta">Disabled step.</p>{% endif %}
+  {% if not executions|selectattr('step_index', 'equalto', loop.index0)|list %}<p class="meta">No execution is recorded for this plan position. Expected output is a description of the check, not observed evidence.</p>{% endif %}
+  <details><summary>Command argument meanings</summary><table class="command-parts"><tr><th>Argument</th><th>Meaning</th></tr>{% for part in explanation.command_parts %}<tr><td><code>{{ part.token }}</code></td><td>{{ part.meaning }}</td></tr>{% endfor %}</table></details>
+</div>
+{% endfor %}
+{% endif %}
 
 <h2>Audit trail</h2>
 {% if framework.removed_steps %}
