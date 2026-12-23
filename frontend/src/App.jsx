@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import './workspace.css'
+import './compact.css'
 import { useAssessment } from './lib/useAssessment'
 import { useExecution } from './lib/useExecution'
 import { useRecommendations } from './lib/useRecommendations'

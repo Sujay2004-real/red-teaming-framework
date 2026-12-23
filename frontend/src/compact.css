@@ -1,0 +1,97 @@
+/* Compact density pass. Loaded after workspace.css: same dark theme and
+   colours, tighter spacing, smaller type and multi-column forms so common
+   tasks fit on one screen instead of a long scroll. */
+:root { --radius: 12px; --rail-width: 188px; --header-height: 52px; font-size: 13px; line-height: 1.45; }
+p { line-height: 1.5; }
+small, .muted { font-size: 12px; }
+
+button, .button-link { min-height: 34px; padding: 6px 12px; gap: 6px; font-size: 12.5px; }
+.compact { min-height: 28px; padding: 4px 8px; font-size: 12px; }
+.icon-btn { min-width: 30px; padding: 5px; }
+input:not([type=checkbox]):not([type=radio]):not([type=range]), select, textarea { padding: 7px 10px; min-height: 34px; font-size: 13px; }
+textarea { min-height: 0; }
+label { gap: 4px; }
+
+/* Navigation rail */
+.workspace-rail { gap: 14px; padding: 16px 10px 12px; }
+.brand-mark { width: 32px; height: 32px; border-radius: 9px; }
+.brand-mark .ui-icon { width: 19px; height: 19px; }
+.rail-brand b { font-size: 14px; }
+.rail-workspace { padding: 8px 10px; }
+.workspace-rail nav { gap: 2px; }
+.rail-label { margin-bottom: 5px; }
+.rail-label.demo-label { margin-top: 14px; }
+button.rail-link { min-height: 34px; padding: 7px 10px; gap: 9px; }
+.rail-bottom { padding-top: 12px; }
+.rail-engine { padding: 8px 10px; }
+.rail-bottom > p { margin: 6px 4px 10px; }
+.rail-version { padding-top: 8px; }
+
+/* Header and page frame */
+.shell-main { padding: 0 20px; }
+.workspace-header { padding: 6px 0; gap: 10px; }
+.header-actions { gap: 6px; }
+.shell-content { padding-top: 14px; }
+.page-heading { margin-bottom: 12px; gap: 12px; }
+.page-heading h1 { margin: 2px 0; font-size: 21px; letter-spacing: -.5px; }
+.page-heading p { font-size: 12px; }
+.stats { gap: 10px; margin-bottom: 14px; }
+.stats > div, .stats > div:last-child { padding: 11px 14px; border-radius: 10px; }
+.stats b { font-size: 22px; margin-bottom: 2px; }
+.stats .ui-icon { right: 10px; top: 10px; width: 16px; height: 16px; padding: 4px; }
+.workspace { grid-template-columns: 224px minmax(0, 1fr); gap: 14px; margin-bottom: 18px; }
+.workspace aside .panel { padding: 12px; }
+.workspace aside h2 { font-size: 14px; }
+.main-column { gap: 12px; }
+
+/* Panels */
+.panel { padding: 14px 16px; }
+.panel h2 { font-size: 16px; }
+.panel h3 { font-size: 14px; }
+.panel-title { margin-bottom: 10px; gap: 8px; }
+.pipeline-panel .panel-title { margin-bottom: 12px; }
+.crew-card { padding: 10px; }
+.feed li { padding: 7px 8px; }
+.action-panel { gap: 12px; }
+.action-panel > div:last-child { padding-top: 12px; gap: 8px; }
+td, th { padding-top: 7px; padding-bottom: 7px; }
+
+/* Welcome / hero blocks and quick-start cards */
+.workspace-welcome { gap: 10px; }
+.welcome-hero { padding: 18px 22px; border-radius: 14px; }
+.welcome-copy h2 { font-size: clamp(24px, 2.4vw, 32px); margin: 8px 0 10px; letter-spacing: -1px; }
+.welcome-copy > p { margin-bottom: 12px; }
+.welcome-art svg { max-height: 150px; }
+.quick-starts { gap: 8px; }
+.quick-start { padding: 10px 14px; gap: 4px; }
+.quick-start p { margin: 0; }
+.demo-hero { padding: 20px; gap: 18px; border-radius: 14px; }
+.demo-hero h2 { font-size: clamp(24px, 2.6vw, 34px); margin: 8px 0; letter-spacing: -1px; }
+.hero-chips { margin-top: 12px; gap: 10px; }
+
+/* Settings: configuration beside the team panel, forms in columns */
+.settings-layout { gap: 14px; max-width: 1280px; margin-bottom: 18px; }
+.config-fields { gap: 12px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.config-fields > .provider-fields, .config-fields > button, .config-fields > small { grid-column: 1 / -1; }
+.config-section { gap: 10px; padding: 12px 14px; border-radius: 10px; }
+.provider-fields { padding: 12px 14px; gap: 10px; }
+.provider-fields > label { margin-bottom: -4px; }
+.provider-fields > small { margin-top: -4px; }
+.provider-hint { padding: 8px 11px; line-height: 1.45; }
+.provider-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.provider-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.provider-test { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.test-result { font-size: 12px; color: var(--muted); flex: 1 1 240px; overflow-wrap: anywhere; }
+.test-result.good { color: #c5e4a6; }
+.test-result.bad { color: var(--danger); }
+.provider-endpoint { padding-top: 8px; }
+.provider-endpoint > label { margin: 10px 0 4px; }
+.targets-layout { gap: 14px; }
+
+@media (min-width: 1180px) {
+  .settings-layout:has(.config-fields) { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); align-items: start; }
+}
+@media (max-width: 760px) {
+  .config-fields, .provider-grid { grid-template-columns: minmax(0, 1fr); }
+  .shell-main { padding: 0 12px; }
+}

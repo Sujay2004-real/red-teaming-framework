@@ -219,6 +219,23 @@ class AssessmentCreate(BaseModel):
         return value
 
 
+class ProviderTest(BaseModel):
+    """Candidate provider values to verify without saving them."""
+    gemini_api_key: Optional[str] = Field(default='', max_length=10000)
+    api_base_url: str = Field(max_length=2000)
+    model_name: str = Field(max_length=255)
+
+    @field_validator('gemini_api_key', 'model_name', 'api_base_url')
+    @classmethod
+    def _strip(cls, value: Optional[str]) -> Optional[str]:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator('api_base_url')
+    @classmethod
+    def _scheme(cls, value: str) -> str:
+        return _checked_url(value, PROVIDER_SCHEMES)
+
+
 class SettingsUpdate(BaseModel):
     gemini_api_key: Optional[str] = Field(default=None, max_length=10000)
     api_base_url: Optional[str] = Field(default=None, max_length=2000)

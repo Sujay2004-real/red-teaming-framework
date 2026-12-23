@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from pathlib import Path
 
 from database import initialize_database, EngagementHost, ExecutionAttempt, FindingReview, Foothold, Loot, ReportVersion, RecommendationTask, SessionLocal, AppSettings, Assessment, Finding, Recommendation, Target, ToolExecution, get_db, utcnow
-from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, SettingsUpdate, StepDelete, TargetCreate
+from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, ProviderTest, SettingsUpdate, StepDelete, TargetCreate
 from modules.analyzer import DEFAULT_ASSET_CRITICALITY, analyzer_agent, extract_nmap_hosts, match_verification
 from modules.api_auth import API_KEY_ENV_VAR, ensure_operator_key, verify_operator_key
 from modules.attack_paths import derive_paths, narrate_paths
@@ -715,6 +715,28 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)):
         row.ssh_fingerprint = ''
     db.commit()
     return get_settings(db)
+
+
+@app.post('/settings/provider-test', dependencies=PROTECTED)
+def test_provider_connection(payload: ProviderTest, db: Session = Depends(get_db)):
+    """Verify an API key, endpoint and model before the operator saves them.
+
+    Nothing is stored. A blank key falls back to the stored one only when the
+    endpoint is unchanged, so a saved key is never sent to a different host.
+    """
+    from modules.provider_check import check_provider
+    base_url = payload.api_base_url.strip()
+    model_name = payload.model_name.strip()
+    if not base_url or not model_name:
+        raise HTTPException(422, 'Enter the base URL and model name first')
+    api_key = (payload.gemini_api_key or '').strip()
+    if not api_key:
+        row = get_settings_row(db)
+        if (row.api_base_url or '').strip().rstrip('/') == base_url.rstrip('/'):
+            api_key = decrypt_secret(row.gemini_api_key)
+    if not api_key:
+        raise HTTPException(422, 'Enter an API key to test')
+    return check_provider(api_key, base_url, model_name)
 
 
 @app.post('/settings/ssh-fingerprint', dependencies=PROTECTED)
