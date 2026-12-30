@@ -403,3 +403,20 @@ def test_external_worker_waits_for_evidence_backfill(workspace, monkeypatch):
     monkeypatch.setattr(worker.job_runner, 'poll', poll)
     monkeypatch.setattr(worker.job_runner, 'stop', AsyncMock())
     asyncio.run(worker.main())
+
+
+def test_report_includes_saved_finding_review(workspace, monkeypatch):
+    client, sessions = workspace
+    aid, _, _ = completed(client, sessions, monkeypatch)
+    with sessions() as db:
+        db.add(Finding(assessment_id=aid, title='Tracked finding', fingerprint='tracked', phase='recon'))
+        db.get(Assessment, aid).status = 'analyzed'
+        db.commit()
+        fid = db.query(Finding).filter_by(assessment_id=aid).one().id
+    saved = client.put(f'/assessments/{aid}/findings/{fid}/review',
+                       json={'status': 'in_progress', 'owner': 'Asha', 'due_date': '2027-02-01'})
+    assert saved.status_code == 200, saved.text
+    report = client.post(f'/assessments/{aid}/report')
+    assert report.status_code == 200, report.text
+    html = client.get(report.json()['download_url']).text
+    assert 'Asha' in html and 'in progress' in html and '2027-02-01' in html

@@ -23,7 +23,7 @@ export default function WorkspaceChrome({ page, onNavigate, backendUp, execution
     <aside className={`workspace-rail${menuOpen ? ' menu-open' : ''}`} id="workspace-navigation" aria-label="Workspace navigation" ref={rail}>
       <div className="rail-brand"><span className="brand-mark"><Icon name="mark" /></span><div><b>Red Team</b><span>Control Center</span></div></div>
       <div className="rail-workspace"><span className="workspace-dot" /><span>Operator workspace</span><Icon name="chevron" /></div>
-      <nav aria-label="Workspace"><span className="rail-label">WORKSPACE</span>{WORKSPACE_PAGES.slice(0, 4).map(navItem)}<span className="rail-label demo-label">DEMONSTRATE</span>{navItem(WORKSPACE_PAGES[4])}</nav>
+      <nav aria-label="Workspace"><span className="rail-label">WORKSPACE</span>{WORKSPACE_PAGES.slice(0, -1).map(navItem)}<span className="rail-label demo-label">DEMONSTRATE</span>{navItem(WORKSPACE_PAGES[WORKSPACE_PAGES.length - 1])}</nav>
       <div className="rail-bottom"><div className="rail-engine"><span className="engine-symbol"><Icon name="server" /></span><div><small>EXECUTION ENGINE</small><b>{executionMode === 'kali_vm' ? 'Kali VM' : 'Local worker'}</b></div><span className="engine-dot" aria-hidden="true" /></div><p>{executionMode === 'kali_vm' ? 'Kali VM engine' : 'Local execution engine'}</p><div className="rail-version"><span>Evidence-led. Operator-driven.</span><b>v4.0</b></div></div>
     </aside>
     <div className="shell-main">

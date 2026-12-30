@@ -19,6 +19,7 @@ const paths = {
   activity: <path d="M3 12h4l3-8 4 16 3-8h4" />,
   phone: <><rect x="6" y="2" width="12" height="20" rx="3" /><path d="M10 5h4M11 19h2" /></>,
   layers: <><path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5" /></>,
+  graph: <><circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="9" r="2.5" /><circle cx="8" cy="18" r="2.5" /><path d="m8.2 7.4 7.5 1.2M6.9 8.4l.7 7.2M10 17l6.6-6.2" /></>,
   terminal: <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7 9 3 3-3 3M13 15h4" /></>,
   copy: <><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M16 8V3H3v13h5" /></>,
   download: <path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4" />,

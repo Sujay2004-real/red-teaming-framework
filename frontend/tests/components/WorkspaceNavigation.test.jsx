@@ -38,7 +38,7 @@ test('a searched assessment opens by its persisted ID and page search opens the 
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Open search' }))
   await user.keyboard('{ArrowDown}{Enter}')
-  expect(onNavigate).toHaveBeenCalledWith('Scenarios')
+  expect(onNavigate).toHaveBeenCalledWith('Attack paths')
 })
 
 test('expanded workspace navigation focuses the current page and closes with Escape', async () => {

@@ -8,6 +8,70 @@ from modules.command_values import planning_rules, scanner_rate_error
 
 MAX_PLAN_STEPS = 50
 
+
+def extract_json(text):
+    """Pull the first top-level JSON value out of a model reply.
+
+    Tolerates the quirks real OpenAI-compatible providers (e.g. GLM / NanoGPT)
+    return around the JSON: markdown ``` fences, a <think>...</think> reasoning
+    block inlined before the answer, and leading or trailing prose. Returns the
+    parsed value, or None if no valid JSON array/object can be recovered.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return None
+    # Drop chain-of-thought blocks some reasoning models inline in the content.
+    cleaned = re.sub(r'<think\b[^>]*>.*?</think>', '', text, flags=re.IGNORECASE | re.DOTALL).strip()
+    # Strip a surrounding ```json ... ``` fence if the whole reply is fenced.
+    fence = re.match(r'^```(?:json)?\s*(.*?)\s*```$', cleaned, flags=re.IGNORECASE | re.DOTALL)
+    if fence:
+        cleaned = fence.group(1).strip()
+    try:
+        return json.loads(cleaned)
+    except ValueError:
+        pass
+    # Fall back to scanning for the first balanced [...] or {...}, honouring
+    # strings and escapes so a bracket inside a value cannot end it early.
+    for opener, closer in (('[', ']'), ('{', '}')):
+        start = cleaned.find(opener)
+        if start == -1:
+            continue
+        depth = 0
+        in_str = esc = False
+        for i in range(start, len(cleaned)):
+            ch = cleaned[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == '\\':
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0:
+                    try:
+                        return json.loads(cleaned[start:i + 1])
+                    except ValueError:
+                        break
+    return None
+
+
+def unwrap_list(value, keys):
+    """Return value if it is already a list, else the first list found under
+    one of keys when the model wrapped the array in an object."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for key in keys:
+            if isinstance(value.get(key), list):
+                return value[key]
+    return None
+
 # The deterministic default plan. Every command below is legal for the
 # policy engine as written, so an unconfigured (or offline) provider yields a
 # deep, executable plan rather than two steps. Targets carrying client letter
@@ -168,10 +232,13 @@ Return only a JSON list with tool, command, reason, and enabled. Every command m
             choices = response.json().get('choices') or []
             if not choices:
                 raise ValueError('Planner response contained no choices')
-            text = (choices[0].get('message') or {}).get('content')
-            if not isinstance(text, str):
-                raise ValueError('Planner response contained no message content')
-            plan = json.loads(self._strip_fence(text.strip()))
+            message = choices[0].get('message') or {}
+            text = message.get('content')
+            # Reasoning models (e.g. GLM "flash") may leave content empty and
+            # place the answer in reasoning_content; use it only as a fallback.
+            if not (isinstance(text, str) and text.strip()):
+                text = message.get('reasoning_content')
+            plan = unwrap_list(extract_json(text), ('plan', 'steps', 'commands', 'items'))
             if not isinstance(plan, list) or not plan:
                 raise ValueError('Empty plan')
         except Exception:

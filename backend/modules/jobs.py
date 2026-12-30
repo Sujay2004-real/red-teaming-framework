@@ -179,8 +179,10 @@ async def run_execution(execution_id, sessions=None):
         final_state = row.state
         row.heartbeat_at = utcnow()
         secrets.update(protect_execution(row, secrets))
-        row.live_output = row.stdout or ''
-        row.output_cursor = len(row.live_output)
+        # The live endpoint falls back to stdout, so a finished run does not
+        # keep a second copy of the same text.
+        row.live_output = ''
+        row.output_cursor = len(row.stdout or '')
         archive_attempt(db, row)
         api.refresh_assessment_status(db, assessment)
         is_scenario = bool(assessment.scenario)

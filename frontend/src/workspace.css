@@ -436,6 +436,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .table-scroll td { overflow-wrap: anywhere; }
 .framework-table th, .framework-table td { border-color: #485e62; font-size: 12px; }
 .report-version > div { min-width: 0; }
+.report-version-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .action-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .action-panel > div:last-child { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding-top: 18px; border-top: 1px solid #45575b; }
 .action-panel > div:last-child button { white-space: nowrap; }
@@ -812,3 +813,6 @@ button.palette-result.active, button.palette-result:hover { border-color: #77985
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+.coverage-covered { color: #62d7a8; }
+.coverage-failed { color: #efaa83; }
+.coverage-running, .coverage-not_run { color: #b9c7cb; }

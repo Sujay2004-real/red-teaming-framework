@@ -168,7 +168,7 @@ def test_execution_details_findings_and_paged_explanations_are_connected(client)
     assert receipt['evidence_sha256']
 
 
-def test_report_explains_all_lines_and_escapes_untrusted_evidence(tmp_path):
+def test_report_keeps_all_output_without_line_by_line_text_and_escapes_it(tmp_path):
     destination = tmp_path / 'report.html'
     untrusted = '<script>alert("evidence")</script>'
     execution = {'id': 1, 'tool_name': 'curl', 'command': 'curl -I http://lab.test', 'return_code': 0,
@@ -179,8 +179,9 @@ def test_report_explains_all_lines_and_escapes_untrusted_evidence(tmp_path):
     html = destination.read_text(encoding='utf-8')
     assert 'Plan: why each step is taken' in html
     assert 'Why this check:' in html and 'Command argument meanings' in html
-    assert 'What each output line means (69 retained lines)' in html
-    assert 'line 68' in html and 'stderr' in html
+    # The app pages the per-line explanations; the report keeps the raw output.
+    assert 'What each output line means' not in html
+    assert all(f'line {i}\n' in html for i in range(65)) and 'diagnostic tail' in html
     assert untrusted not in html and '&lt;script&gt;' in html
 
 

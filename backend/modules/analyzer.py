@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 from modules.provider import transport as requests
+from modules.planner import extract_json, unwrap_list
 from modules.verification import command_endpoint, confirmation_match, match_verification
 
 SEVERITY = {'Low': 25, 'Medium': 50, 'High': 75, 'Critical': 100}
@@ -635,7 +636,8 @@ class AnalyzerAgent:
         deliberately does not run).
         """
         findings = []
-        for line in stdout.splitlines():
+        lines = stdout.splitlines()
+        for index, line in enumerate(lines):
             match = ZAP_BASELINE_ALERT_RE.match(line)
             if not match:
                 continue
@@ -645,8 +647,8 @@ class AnalyzerAgent:
             # (up to five per rule, per ZAP's print_rule) until the next
             # non-detail line, so the finding names where it was observed.
             urls = []
-            for detail in stdout.splitlines()[stdout.splitlines().index(line) + 1:]:
-                url_match = ZAP_BASELINE_DETAIL_RE.match(detail)
+            for position in range(index + 1, len(lines)):
+                url_match = ZAP_BASELINE_DETAIL_RE.match(lines[position])
                 if not url_match:
                     break
                 urls.append(url_match.group('url'))
@@ -753,14 +755,13 @@ class AnalyzerAgent:
         choices = payload.get('choices') or []
         if not choices:
             raise ValueError('Analyzer response contained no choices')
-        text = (choices[0].get('message') or {}).get('content')
-        if not isinstance(text, str):
-            raise ValueError('Analyzer response contained no message content')
-        text = text.strip()
-        if text.startswith('```'):
-            text = re.sub(r'^```(?:json)?\s*', '', text, flags=re.IGNORECASE)
-            text = re.sub(r'\s*```$', '', text)
-        findings = json.loads(text)
+        message = choices[0].get('message') or {}
+        text = message.get('content')
+        # Reasoning models may leave content empty and put the answer in
+        # reasoning_content; use it only as a fallback.
+        if not (isinstance(text, str) and text.strip()):
+            text = message.get('reasoning_content')
+        findings = unwrap_list(extract_json(text), ('findings', 'results', 'items'))
         if not isinstance(findings, list) or not all(isinstance(item, dict) for item in findings):
             raise ValueError('Analyzer response must be a JSON list of findings')
         return findings[:MAX_FINDINGS]

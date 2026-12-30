@@ -32,9 +32,23 @@ and keep the same encryption key available to the API and workers.
 5. **Analyze:** analyze each phase once its eligible steps reach terminal states.
    Inspect **Findings**, assign an owner and record remediation/retest evidence.
 6. **Close:** for a scenario, record per-attempt cleanup in **Workflow**, complete
-   the campaign, then publish the HTML report in **Report**.
+   the campaign, check **Test coverage**, then publish the report in **Report**.
 7. **Retest:** create a fresh campaign with the same scenario and bindings.
    Compare results once both runs have matching analyzed phases.
+
+## Reports and PDF export
+
+A report opens with a one-page summary and the five findings to fix first.
+Test coverage and prioritized findings follow, each finding with its owner,
+status and due date as recorded at publication. The plan, commands and raw
+output are in the appendix. Per-line output explanations stay in **Activity**.
+
+**Test coverage** counts a check only when its command finished. Failed,
+timed-out, disabled, deleted and unexecuted steps are listed as gaps.
+
+To export a PDF, select **Save as PDF** in **Report history**, then choose
+"Save as PDF" as the printer. Collapsed sections are opened first. Reports
+published before this layout keep their original content; generate a new version.
 
 ## Campaign controls
 

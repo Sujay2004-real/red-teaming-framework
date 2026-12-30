@@ -9,6 +9,15 @@ Use Docker with Compose 2.24+. Run `docker compose up --build -d` from the repos
 builds the scanner stage for the backend, exposes API port 8000 and Vite port
 5173, and mounts source code. It contains no target services.
 
+On Windows, `Start Framework.cmd` in the repository root does the same: it starts
+Docker Desktop if needed, builds, waits for the backend health check and opens the UI.
+If a build fails, for example without internet, it starts the previous images.
+
+The first build downloads every scanner and takes a while. Later builds reuse those
+layers, so an application update only copies the changed code. A full scanner
+rebuild happens when `backend/requirements.txt` or the scanner stages of
+`backend/Dockerfile` change, or after Docker's build cache is cleared.
+
 `backend/.env` is optional and loaded by development Compose. Copy
 [the example](../backend/.env.example) if needed, and set `REDTEAM_API_KEY` there
 to choose your own operator key. Otherwise, first startup prints a generated
@@ -90,6 +99,26 @@ Native startup reads environment variables, not `.env` automatically.
 Use PowerShell `$env:NAME = 'value'`, shell `export NAME=value`, or Uvicorn's
 optional `--env-file` support with its dotenv dependency installed.
 Installing Python dependencies does not install scanner binaries.
+
+### Local scans on Windows (no VM)
+
+Select **Configuration → Execution mode → Local / Docker container** for a native
+worker. This option uses the machine running the worker, not necessarily the
+machine displaying the UI. Neither Docker nor SSH is required for native mode.
+
+Check the executable for the scan you plan to approve from the PowerShell session
+that will start the worker. For example, `Get-Command curl.exe` checks HTTP header
+inspection and `Get-Command nmap.exe` checks Nmap. If Nmap is missing, install the
+[official Windows distribution](https://nmap.org/download.html#windows) or, if
+already installed, add its installation directory to the worker account's `PATH`.
+After changing `PATH`, open a new PowerShell session and start the worker there.
+The framework preview reports whether each required tool is visible to the worker;
+a missing tool is a setup issue, not a negative scan result.
+
+If an installed tool instead reports that the event loop does not support
+subprocesses, use the single-process Windows backend command above without
+`--reload` or multiple Uvicorn workers. This is separate from a tool starting
+successfully and reporting an unreachable target or an OS permission error.
 
 ## Configuration
 

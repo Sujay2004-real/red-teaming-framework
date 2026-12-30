@@ -27,6 +27,36 @@ export const PROVIDER_PRESETS = [
     help: 'Use an OpenRouter API key. Auto Router selects a model for each request.',
   },
   {
+    id: 'deepseek', label: 'DeepSeek',
+    baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    help: 'Use a DeepSeek platform API key. Use deepseek-reasoner for the reasoning model.',
+  },
+  {
+    id: 'mistral', label: 'Mistral AI',
+    baseUrl: 'https://api.mistral.ai/v1', model: 'mistral-large-latest',
+    keyUrl: 'https://console.mistral.ai/api-keys',
+    help: 'Use a Mistral La Plateforme API key.',
+  },
+  {
+    id: 'xai', label: 'xAI (Grok)',
+    baseUrl: 'https://api.x.ai/v1', model: 'grok-4',
+    keyUrl: 'https://console.x.ai',
+    help: 'Use an xAI API key from the console.',
+  },
+  {
+    id: 'together', label: 'Together AI',
+    baseUrl: 'https://api.together.xyz/v1', model: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    keyUrl: 'https://api.together.ai/settings/api-keys',
+    help: 'Use a Together AI API key.',
+  },
+  {
+    id: 'ollama', label: 'Ollama (local, OpenAI-compatible)',
+    baseUrl: 'http://localhost:11434/v1', model: 'llama3.1',
+    keyUrl: 'https://ollama.com/download',
+    help: 'Runs on your own machine. Ollama ignores the key, so enter any placeholder such as "ollama".',
+  },
+  {
     id: 'groq', label: 'Groq',
     baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b',
     keyUrl: 'https://console.groq.com/keys',

@@ -1,0 +1,25 @@
+name: redteam-omniroute-toolkit
+services:
+  backend:
+    image: redteam-scanner:4.0.0
+    ports:
+      - "127.0.0.1:18000:8000"
+    environment:
+      REDTEAM_API_KEY: ${REDTEAM_TOOLKIT_API_KEY:?Use start_toolkit.ps1}
+      CORS_ALLOW_ORIGINS: http://localhost:15173,http://127.0.0.1:15173
+    volumes:
+      - toolkit_data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+  frontend:
+    build:
+      context: ../../frontend
+    image: redteam-toolkit-frontend:4.0.0
+    ports:
+      - "127.0.0.1:15173:5173"
+    environment:
+      VITE_API_URL: http://localhost:18000
+    restart: unless-stopped
+volumes:
+  toolkit_data:

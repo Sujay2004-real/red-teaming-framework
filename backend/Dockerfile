@@ -1,9 +1,15 @@
-FROM python:3.12-slim-bookworm AS api
+# Stage order matters for rebuild time. The scanner tools are large downloads,
+# so they are installed in stages that never see application code. Editing the
+# application then only repeats the short COPY steps at the end of this file.
+# Keep application files out of scanner_dependencies and everything before it.
+FROM python:3.12-slim-bookworm AS python_dependencies
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --create-home --uid 10001 redteam \
     && mkdir -p /app/data && chown redteam:redteam /app/data
+
+FROM python_dependencies AS api
 COPY main.py database.py models.py worker.py ./
 COPY modules/ ./modules/
 COPY migrations/ ./migrations/
@@ -11,8 +17,7 @@ USER redteam
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
 CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
-FROM api AS scanner_dependencies
-USER root
+FROM python_dependencies AS scanner_dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     nmap curl dnsutils traceroute whatweb sslscan sqlmap git wget unzip default-jre-headless \
     hydra smbclient proxychains4 openssh-client \
@@ -62,7 +67,6 @@ RUN printf '{"nuclei":"%s","templates_revision":"%s","exploitdb_revision":"%s","
 # actually carries the command name the policy engine allows.
 # msfconsole is deliberately NOT installed: it is VM-only and runs on the Kali
 # attacker VM over SSH, which is also where a real exploit module belongs.
-USER root
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && git init /opt/enum4linux-ng && cd /opt/enum4linux-ng \
@@ -73,17 +77,21 @@ RUN apt-get update \
         /opt/enum4linux-ng \
     && apt-get purge -y --auto-remove build-essential \
     && rm -rf /var/lib/apt/lists/* /opt/enum4linux-ng/.git
-USER redteam
 
 # NetExec's reviewed revision requires older cryptography/requests releases than
 # the API. Preserve its installed dependency tree in a private environment,
 # then restore the API's exact pinned packages. Tool wrappers use the private
 # interpreter and keep the logical impacket-* names the command policy accepts.
 FROM scanner_dependencies AS scanner
-USER root
 COPY scanner_tool_isolation.py /opt/redteam-scanner/scanner_tool_isolation.py
 RUN python /opt/redteam-scanner/scanner_tool_isolation.py
-COPY --from=api /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
+COPY --from=python_dependencies /usr/local/lib/python3.12/site-packages/ /usr/local/lib/python3.12/site-packages/
 RUN pip install --no-cache-dir setuptools==69.5.1 zaproxy==0.6.0 pyyaml==6.0.2 \
     && python -m pip check
+# Application code goes last so an update reuses every layer above.
+COPY main.py database.py models.py worker.py ./
+COPY modules/ ./modules/
+COPY migrations/ ./migrations/
 USER redteam
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

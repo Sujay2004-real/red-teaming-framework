@@ -40,6 +40,35 @@ export const fetchProtectedObjectUrl = async (path, getKey) => {
   return URL.createObjectURL(await res.blob())
 }
 
+/**
+ * Print a protected report through the browser, whose dialog offers "Save as
+ * PDF". The report is loaded in a hidden, script-free frame and every
+ * collapsed section is opened first, so nothing is missing from the PDF.
+ */
+export const printProtectedReport = async (path, getKey, title) => {
+  const url = await fetchProtectedObjectUrl(path, getKey)
+  const frame = document.createElement('iframe')
+  frame.title = 'Report for printing'
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals')
+  frame.setAttribute('aria-hidden', 'true')
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'
+  const cleanup = () => { frame.remove(); URL.revokeObjectURL(url) }
+  try {
+    await new Promise((resolve, reject) => {
+      frame.onload = resolve
+      frame.onerror = () => reject(new Error('The report could not be opened for printing.'))
+      frame.src = url
+      document.body.appendChild(frame)
+    })
+    const page = frame.contentDocument
+    page.querySelectorAll('details').forEach(section => { section.open = true })
+    if (title) page.title = title // Browsers suggest the title as the file name.
+    frame.contentWindow.addEventListener('afterprint', () => setTimeout(cleanup, 0), { once: true })
+    frame.contentWindow.focus()
+    frame.contentWindow.print()
+  } catch (error) { cleanup(); throw error }
+}
+
 const detailText = detail => Array.isArray(detail)
   ? detail.map(item => item?.msg || JSON.stringify(item)).join('; ')
   : typeof detail === 'string' ? detail : ''

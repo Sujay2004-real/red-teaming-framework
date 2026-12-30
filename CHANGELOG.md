@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- Reports lead with a one-page summary and move plan, commands and raw output
+  to an appendix. Per-line output explanations now appear only in the app.
+- Reports show each finding's owner, status, due date and retest evidence.
+- Added a test coverage table to the app and report, and
+  `GET /assessments/{id}/coverage`.
+- Added **Save as PDF** to report history; printing includes collapsed sections.
+- Added a provider connection test that runs before an API key is saved.
+- Analysis, finding details, attack paths and reports do less repeated work on
+  large scanner outputs. A repeated ZAP alert now lists its own URLs.
+- A finished run no longer stores a second copy of its output.
+- Docker builds reuse the downloaded scanners after an application update instead
+  of installing them again. Changing scanner versions still rebuilds them.
+- Added `Start Framework.cmd`, a double-click launcher for Windows.
+
 ## 4.0.0 - 2026-11-10
 
 - Added reusable, versioned security-assessment scenarios with typed inputs,

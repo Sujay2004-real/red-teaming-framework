@@ -11,9 +11,17 @@ async function openSettings(initial = {}) {
   setOperatorKey('test-operator-key')
   let saved = { api_base_url: '', model_name: '', gemini_configured: false, provider_ready: false, execution_mode: 'local', ...initial }
   const writes = []
+  const tests = []
   vi.stubGlobal('fetch', vi.fn((url, options) => {
     if (url.endsWith('/targets/') || url.endsWith('/capabilities')) return response([])
     if (url.includes('/catalog/')) return response({ items: [], total: 0, reported_total: 0 })
+    if (url.endsWith('/settings/provider-test')) {
+      const payload = JSON.parse(options.body)
+      tests.push(payload)
+      return payload.gemini_api_key === 'good-key'
+        ? response({ ok: true, status: 200, message: 'Connection successful. The key and model are working.', latency_ms: 42 })
+        : response({ ok: false, status: 401, message: 'The provider rejected the API key.', latency_ms: 10 })
+    }
     if (url.endsWith('/settings')) {
       if (options?.method === 'PUT') {
         const payload = JSON.parse(options.body)
@@ -28,7 +36,7 @@ async function openSettings(initial = {}) {
   const user = userEvent.setup()
   render(<App />)
   await user.click(await screen.findByRole('button', { name: 'Settings', exact: true }))
-  return { user, writes }
+  return { user, writes, tests }
 }
 
 test.each([
@@ -36,6 +44,8 @@ test.each([
   ['anthropic', 'https://api.anthropic.com/v1', 'claude-sonnet-4-6', 'https://platform.claude.com/settings/keys'],
   ['gemini', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-3.8-flash', 'https://aistudio.google.com/apikey'],
   ['openrouter', 'https://openrouter.ai/api/v1', 'openrouter/auto', 'https://openrouter.ai/settings/keys'],
+  ['deepseek', 'https://api.deepseek.com/v1', 'deepseek-chat', 'https://platform.deepseek.com/api_keys'],
+  ['mistral', 'https://api.mistral.ai/v1', 'mistral-large-latest', 'https://console.mistral.ai/api-keys'],
   ['groq', 'https://api.groq.com/openai/v1', 'openai/gpt-oss-120b', 'https://console.groq.com/keys'],
 ])('%s can be configured by selecting the provider and pasting only its key', async (id, baseUrl, model, keyUrl) => {
   const { user, writes } = await openSettings()
@@ -115,4 +125,21 @@ test('custom mode preserves preset values and editing its endpoint keeps keyboar
   await user.type(screen.getByLabelText('Base URL'), '/proxy')
   expect(screen.getByLabelText('Base URL')).toHaveValue('https://api.openai.com/v1/proxy')
   expect(screen.getByLabelText('Base URL')).toHaveFocus()
+})
+
+test('test connection reports the verdict for the typed key without saving, and clears it when the key changes', async () => {
+  const { user, writes, tests } = await openSettings()
+  await user.selectOptions(screen.getByLabelText('Provider'), 'deepseek')
+  const testButton = screen.getByRole('button', { name: 'Test connection' })
+  expect(testButton).toBeDisabled()
+  await user.type(screen.getByLabelText('API key', { exact: true }), 'bad-key')
+  await user.click(testButton)
+  expect(await screen.findByText(/rejected the API key/)).toBeInTheDocument()
+  expect(tests[0]).toMatchObject({ gemini_api_key: 'bad-key', api_base_url: 'https://api.deepseek.com/v1', model_name: 'deepseek-chat' })
+  await user.clear(screen.getByLabelText('API key', { exact: true }))
+  expect(screen.queryByText(/rejected the API key/)).not.toBeInTheDocument()
+  await user.type(screen.getByLabelText('API key', { exact: true }), 'good-key')
+  await user.click(screen.getByRole('button', { name: 'Test connection' }))
+  expect(await screen.findByText(/Connection successful/)).toBeInTheDocument()
+  expect(writes).toHaveLength(0)
 })

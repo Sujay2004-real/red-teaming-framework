@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from pathlib import Path
 
 from database import initialize_database, EngagementHost, ExecutionAttempt, FindingReview, Foothold, Loot, ReportVersion, RecommendationTask, SessionLocal, AppSettings, Assessment, Finding, Recommendation, Target, ToolExecution, get_db, utcnow
-from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, SettingsUpdate, StepDelete, TargetCreate
+from models import AssessmentCreate, AutopilotUpdate, ExecuteRequest, PlanUpdate, PromoteRequest, ProviderTest, SettingsUpdate, StepDelete, TargetCreate
 from modules.analyzer import DEFAULT_ASSET_CRITICALITY, analyzer_agent, extract_nmap_hosts, match_verification
 from modules.api_auth import API_KEY_ENV_VAR, ensure_operator_key, verify_operator_key
 from modules.attack_paths import derive_paths, narrate_paths
@@ -48,7 +48,7 @@ from modules.scope_rules import scopes_overlap, command_destinations, check_wind
 from modules.logging_config import configure_logging
 from modules.workflow import claim as claim_workflow, retire_current_file
 from modules.evidence import redact, original, known_secrets, unseal
-from modules.explanations import explain_execution, explain_finding, explain_objective_result, explain_plan
+from modules.explanations import Transcripts, explain_execution, explain_finding, explain_objective_result, explain_plan
 from sqlalchemy.orm.exc import StaleDataError
 
 # Configure logging at import so records emitted while the app is being built
@@ -206,7 +206,7 @@ def public_evidence_context(db, assessment_id, executions=None):
                              ExecutionAttempt.snapshot, ExecutionAttempt.evidence_sha256).filter_by(assessment_id=assessment_id).all():
         transcripts.setdefault((archived.execution_id, archived.attempt),
                                {**(archived.snapshot or {}), 'evidence_sha256': archived.evidence_sha256 or ''})
-    return redact(list(transcripts.values()), known_secrets(db, assessment_id))
+    return Transcripts(redact(list(transcripts.values()), known_secrets(db, assessment_id)))
 
 
 def get_settings_row(db):
@@ -717,6 +717,28 @@ def update_settings(payload: SettingsUpdate, db: Session = Depends(get_db)):
     return get_settings(db)
 
 
+@app.post('/settings/provider-test', dependencies=PROTECTED)
+def test_provider_connection(payload: ProviderTest, db: Session = Depends(get_db)):
+    """Verify an API key, endpoint and model before the operator saves them.
+
+    Nothing is stored. A blank key falls back to the stored one only when the
+    endpoint is unchanged, so a saved key is never sent to a different host.
+    """
+    from modules.provider_check import check_provider
+    base_url = payload.api_base_url.strip()
+    model_name = payload.model_name.strip()
+    if not base_url or not model_name:
+        raise HTTPException(422, 'Enter the base URL and model name first')
+    api_key = (payload.gemini_api_key or '').strip()
+    if not api_key:
+        row = get_settings_row(db)
+        if (row.api_base_url or '').strip().rstrip('/') == base_url.rstrip('/'):
+            api_key = decrypt_secret(row.gemini_api_key)
+    if not api_key:
+        raise HTTPException(422, 'Enter an API key to test')
+    return check_provider(api_key, base_url, model_name)
+
+
 @app.post('/settings/ssh-fingerprint', dependencies=PROTECTED)
 def inspect_ssh_fingerprint(db: Session = Depends(get_db)):
     from modules.ssh_executor import ssh_executor
@@ -911,6 +933,47 @@ def get_assessment(assessment_id: int, db: Session = Depends(get_db)):
     result['findings'] = [serialize_finding(finding, transcripts) for finding in findings]
     result['objective_result'] = explain_objective_result(objective_result(db, row))
     return result
+
+
+@app.get('/assessments/{assessment_id}/attack-paths', dependencies=PROTECTED)
+def get_attack_paths(assessment_id: int, db: Session = Depends(get_db)):
+    """The assessment's findings as one graph, grouped by the origin they share.
+
+    The report derives its paths from the same function, so what the dashboard
+    draws is what the report will say. Narratives here are the deterministic
+    ones: a dashboard read must not spend provider tokens or wait on a model,
+    which keeps the AI narrative a report-time decision.
+
+    Paths are built from the serialized findings, not the raw rows, because
+    origin_key() needs the endpoint the operator sees - the same input the
+    report feeds it - and because a finding without an id cannot be cited by
+    a narrative.
+    """
+    row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
+    if not row:
+        raise HTTPException(404, 'Assessment not found')
+    target = db.query(Target).filter(Target.id == row.target_id).first()
+    if not target:
+        raise HTTPException(404, 'Target not found')
+    executions = db.query(ToolExecution).filter(ToolExecution.assessment_id == assessment_id).options(
+        load_only(*PUBLIC_EXECUTION_COLUMNS)).order_by(ToolExecution.step_index).all()
+    findings = db.query(Finding).filter(Finding.assessment_id == assessment_id).order_by(Finding.priority_score.desc()).all()
+    transcripts = public_evidence_context(db, assessment_id, executions)
+    serialized = [serialize_finding(finding, transcripts) for finding in findings]
+    paths = derive_paths(serialized, target_address=target.scope_domain_ip)
+    if paths:
+        paths = narrate_paths(paths)
+    # A finding can quote a recovered credential in its evidence, and this
+    # response is rendered in a browser, so it leaves through the same
+    # redaction the report uses.
+    secrets = known_secrets(db, assessment_id)
+    return {
+        'assessment_id': assessment_id,
+        'target': target.scope_domain_ip,
+        'finding_count': len(serialized),
+        'path_count': len(paths),
+        'paths': redact(paths, secrets),
+    }
 
 
 def running_executions(db, assessment_ids=None):
@@ -2009,6 +2072,8 @@ def get_execution_evidence(assessment_id: int, execution_id: int, db: Session = 
 
 @app.post('/assessments/{assessment_id}/report', dependencies=PROTECTED)
 def generate_report(assessment_id: int, db: Session = Depends(get_db)):
+    from modules.workspace_api import review_data
+    from modules.coverage import coverage
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
@@ -2047,7 +2112,12 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
     # The narrative is grounded - cited finding ids are verified to exist -
     # and falls back to the deterministic explanation without a provider.
     transcripts = public_evidence_context(db, assessment_id, executions)
-    serialized_findings = [serialize_finding(finding, transcripts) for finding in findings]
+    # Remediation tracking belongs in the deliverable: who owns each fix and
+    # where it stands when this immutable version is published.
+    reviews = {review.fingerprint: review_data(review) for review in
+               db.query(FindingReview).filter_by(assessment_id=assessment_id).all()}
+    serialized_findings = [{**serialize_finding(finding, transcripts),
+                            'review': reviews.get(finding.fingerprint) or review_data(None)} for finding in findings]
     paths = derive_paths(serialized_findings, target_address=target.scope_domain_ip)
     if paths:
         paths = narrate_paths(paths)
@@ -2072,6 +2142,7 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
             objective_result=explain_objective_result(objectives),
             framework_report=redact(framework.snapshot(db, row, executions=executions, objectives=objectives), secrets),
             plan=redact(row.plan or [], secrets),
+            coverage=redact(coverage(row.plan, executions, framework.removed_indices(row)), secrets),
             plan_explanations=redact(explain_plan(row.plan or [], row.scenario), secrets),
         )
         claim_workflow(db, row, revision_at_start)

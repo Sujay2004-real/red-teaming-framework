@@ -1,0 +1,45 @@
+# Public, zero-cost overlay for the production stack.
+#
+#   docker compose -f docker-compose.prod.yml -f docker-compose.free.yml \
+#     --profile quick up --build -d
+#
+# Adds a Cloudflare Tunnel beside the production services so the UI is
+# reachable over HTTPS at a public URL without a public IP, an open inbound
+# port, or a TLS certificate. Nothing else about the production hardening
+# changes: the API still requires the operator key on every route except
+# /health and /ready.
+#
+# Profiles:
+#   quick   Cloudflare quick tunnel, no account or domain. It prints a random
+#           https://<name>.trycloudflare.com URL that changes on every start.
+#           Suitable for a demo or a short evaluation window.
+#   named   Cloudflare named tunnel for a stable hostname. Create a tunnel and
+#           a public hostname in the Cloudflare dashboard routed to
+#           http://frontend:8080, then set CF_TUNNEL_TOKEN before starting:
+#           docker compose ... --profile named up
+#
+# See docs/free-hosting.md for the full runbook.
+services:
+  tunnel:
+    profiles: ["quick"]
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate --url http://frontend:8080
+    depends_on:
+      - frontend
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  tunnel-named:
+    profiles: ["named"]
+    image: cloudflare/cloudflared:latest
+    # Empty by default so the quick profile still starts when no token is set.
+    # The named profile fails loudly at runtime if you enable it without one.
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN:-}
+    depends_on:
+      - frontend
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
