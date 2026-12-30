@@ -140,6 +140,21 @@ def test_live_cursor_reads_persisted_output(workspace):
     assert client.get(prefix + '?cursor=12').json()['output'] == ''
 
 
+def test_finished_run_serves_live_output_without_a_second_copy(workspace, monkeypatch):
+    client, sessions = workspace
+    assessment = create(client)
+    execution_id = queue(client, assessment)
+    monkeypatch.setattr(main.executor, 'execute_command', AsyncMock(
+        return_value={'stdout': 'port 80 open', 'stderr': '', 'return_code': 0, 'duration_ms': 1}))
+    asyncio.run(run_execution(execution_id, sessions))
+    with sessions() as db:
+        row = db.get(ToolExecution, execution_id)
+        assert (row.stdout, row.live_output) == ('port 80 open', '')
+    prefix = f"/assessments/{assessment['id']}/executions/{execution_id}/live"
+    assert client.get(prefix + '?cursor=0').json()['output'] == 'port 80 open'
+    assert client.get(prefix + '?cursor=5').json()['output'] == '80 open'
+
+
 def test_stale_plan_and_changed_executed_phase_are_refused(workspace):
     client, _ = workspace
     assessment = create(client)

@@ -9,6 +9,9 @@
   `GET /assessments/{id}/coverage`.
 - Added **Save as PDF** to report history; printing includes collapsed sections.
 - Added a provider connection test that runs before an API key is saved.
+- Analysis, finding details, attack paths and reports do less repeated work on
+  large scanner outputs. A repeated ZAP alert now lists its own URLs.
+- A finished run no longer stores a second copy of its output.
 
 ## 4.0.0 - 2026-11-10
 

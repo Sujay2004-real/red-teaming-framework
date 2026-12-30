@@ -477,16 +477,36 @@ def explain_execution(execution, offset=0, limit=PAGE_SIZE):
             'empty_output': 'No stdout or stderr was recorded. Silence alone does not establish a clean result.' if not rows else ''}
 
 
+class Transcripts(list):
+    """Executions shared by many findings, with each stream cleaned only once."""
+
+    def __init__(self, executions=()):
+        super().__init__(executions)
+        self._cleaned = {}
+
+    def cleaned(self, position, stream):
+        key = (position, stream)
+        if key not in self._cleaned:
+            lines = [_plain(raw) for raw in _text(self[position].get(stream)).splitlines()]
+            self._cleaned[key] = (lines, '\n'.join(lines))
+        return self._cleaned[key]
+
+
 def _line_source(executions, tool, excerpt):
     """Find literal receipts only. Tool attribution alone is not a match."""
     sources = []
-    for execution in executions:
+    if not excerpt:
+        return sources
+    for position, execution in enumerate(executions):
         if (execution.get('tool_name') or execution.get('tool')) != tool:
             continue
         for stream in ('stdout', 'stderr'):
-            for number, raw in enumerate(_text(execution.get(stream)).splitlines(), 1):
-                line = _plain(raw)
-                if excerpt and (line == excerpt or (len(excerpt) >= 8 and excerpt in line)):
+            lines, joined = executions.cleaned(position, stream)
+            # An excerpt is one line, so a miss here rules out every line.
+            if excerpt not in joined:
+                continue
+            for number, line in enumerate(lines, 1):
+                if (line == excerpt or (len(excerpt) >= 8 and excerpt in line)):
                     state = outcome(tool, execution.get('return_code'), execution.get('stderr') or '', execution.get('state') or '')
                     sources.append({'execution_id': execution.get('id') or execution.get('execution_id'),
                                     'attempt': execution.get('attempt') or 1, 'stream': stream, 'line_number': number,
@@ -496,7 +516,8 @@ def _line_source(executions, tool, excerpt):
 
 
 def explain_finding(finding, executions=None):
-    executions = executions or []
+    if not isinstance(executions, Transcripts):
+        executions = Transcripts(executions or [])
     tools = finding.get('source_tools') or []
     evidence = []
     for label, text, candidates in (('Observation', finding.get('evidence'), tools),

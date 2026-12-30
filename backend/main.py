@@ -48,7 +48,7 @@ from modules.scope_rules import scopes_overlap, command_destinations, check_wind
 from modules.logging_config import configure_logging
 from modules.workflow import claim as claim_workflow, retire_current_file
 from modules.evidence import redact, original, known_secrets, unseal
-from modules.explanations import explain_execution, explain_finding, explain_objective_result, explain_plan
+from modules.explanations import Transcripts, explain_execution, explain_finding, explain_objective_result, explain_plan
 from sqlalchemy.orm.exc import StaleDataError
 
 # Configure logging at import so records emitted while the app is being built
@@ -206,7 +206,7 @@ def public_evidence_context(db, assessment_id, executions=None):
                              ExecutionAttempt.snapshot, ExecutionAttempt.evidence_sha256).filter_by(assessment_id=assessment_id).all():
         transcripts.setdefault((archived.execution_id, archived.attempt),
                                {**(archived.snapshot or {}), 'evidence_sha256': archived.evidence_sha256 or ''})
-    return redact(list(transcripts.values()), known_secrets(db, assessment_id))
+    return Transcripts(redact(list(transcripts.values()), known_secrets(db, assessment_id)))
 
 
 def get_settings_row(db):

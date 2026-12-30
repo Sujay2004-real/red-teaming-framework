@@ -17,6 +17,7 @@ itself existing twice in the database.
 """
 import hashlib
 import re
+from functools import lru_cache
 
 from database import EngagementHost, Foothold, Loot, utcnow
 from modules.secret_store import decrypt_secret, encrypt_value
@@ -88,6 +89,12 @@ def _evidence(*parts):
     return text[:MAX_EVIDENCE_CHARS]
 
 
+@lru_cache(maxsize=16)
+def _column_patterns(columns):
+    return tuple((name, re.compile(rf'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])', re.IGNORECASE))
+                 for name in columns)
+
+
 def _parse_fixed_table(text, columns, minimum_columns=3):
     """Yield dict rows from a column-aligned table whose header names `columns`.
 
@@ -96,11 +103,16 @@ def _parse_fixed_table(text, columns, minimum_columns=3):
     Requiring every expected column to appear in one line makes a data row
     matching by accident effectively impossible.
     """
+    patterns = _column_patterns(tuple(columns))
+    # Redaction runs this on every stored string and almost none hold a table:
+    # without enough column names anywhere, no single line can be the header.
+    if sum(1 for _, pattern in patterns if pattern.search(text)) < minimum_columns:
+        return
     lines = text.splitlines()
     for index, line in enumerate(lines):
         found = []
-        for name in columns:
-            match = re.search(rf'(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])', line, re.IGNORECASE)
+        for name, pattern in patterns:
+            match = pattern.search(line)
             if match:
                 found.append((name, match.start()))
         # Older Metasploit releases omit trailing columns; a header is still a

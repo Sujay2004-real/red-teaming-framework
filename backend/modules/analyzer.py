@@ -636,7 +636,8 @@ class AnalyzerAgent:
         deliberately does not run).
         """
         findings = []
-        for line in stdout.splitlines():
+        lines = stdout.splitlines()
+        for index, line in enumerate(lines):
             match = ZAP_BASELINE_ALERT_RE.match(line)
             if not match:
                 continue
@@ -646,8 +647,8 @@ class AnalyzerAgent:
             # (up to five per rule, per ZAP's print_rule) until the next
             # non-detail line, so the finding names where it was observed.
             urls = []
-            for detail in stdout.splitlines()[stdout.splitlines().index(line) + 1:]:
-                url_match = ZAP_BASELINE_DETAIL_RE.match(detail)
+            for position in range(index + 1, len(lines)):
+                url_match = ZAP_BASELINE_DETAIL_RE.match(lines[position])
                 if not url_match:
                     break
                 urls.append(url_match.group('url'))
