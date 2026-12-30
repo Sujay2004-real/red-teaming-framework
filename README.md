@@ -29,6 +29,10 @@ docker compose up --build -d
 docker compose logs backend
 ```
 
+On Windows, double-click **`Start Framework.cmd`** instead of running the last two
+commands. It starts Docker Desktop if needed, rebuilds only what changed and opens
+the UI.
+
 1. Open **[localhost:5173](http://localhost:5173)**.
 2. Enter the operator key printed in the backend startup logs. To choose your
    own key, set `REDTEAM_API_KEY` in `backend/.env` before starting the containers.

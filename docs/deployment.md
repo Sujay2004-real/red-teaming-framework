@@ -9,6 +9,15 @@ Use Docker with Compose 2.24+. Run `docker compose up --build -d` from the repos
 builds the scanner stage for the backend, exposes API port 8000 and Vite port
 5173, and mounts source code. It contains no target services.
 
+On Windows, `Start Framework.cmd` in the repository root does the same: it starts
+Docker Desktop if needed, builds, waits for the backend health check and opens the UI.
+If a build fails, for example without internet, it starts the previous images.
+
+The first build downloads every scanner and takes a while. Later builds reuse those
+layers, so an application update only copies the changed code. A full scanner
+rebuild happens when `backend/requirements.txt` or the scanner stages of
+`backend/Dockerfile` change, or after Docker's build cache is cleared.
+
 `backend/.env` is optional and loaded by development Compose. Copy
 [the example](../backend/.env.example) if needed, and set `REDTEAM_API_KEY` there
 to choose your own operator key. Otherwise, first startup prints a generated

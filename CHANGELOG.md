@@ -12,6 +12,9 @@
 - Analysis, finding details, attack paths and reports do less repeated work on
   large scanner outputs. A repeated ZAP alert now lists its own URLs.
 - A finished run no longer stores a second copy of its output.
+- Docker builds reuse the downloaded scanners after an application update instead
+  of installing them again. Changing scanner versions still rebuilds them.
+- Added `Start Framework.cmd`, a double-click launcher for Windows.
 
 ## 4.0.0 - 2026-11-10
 
