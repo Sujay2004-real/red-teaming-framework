@@ -8,7 +8,7 @@ import Icon from './Icon'
 // a plan for each. Everything downstream (scopes, tool restrictions,
 // exploitation authorization) is derived from this document.
 export default function LetterPanel({
-  brief, briefFilename, targets, onClear, onImport, onRegisterTarget, onSetup, collapsed = false, rules,
+  brief, briefFilename, warnings = [], targets, onClear, onImport, onRegisterTarget, onSetup, rules,
 }) {
   const { busy, agentBusy, setNotice } = useApp()
   const briefFileRef = useRef(null)
@@ -23,8 +23,8 @@ export default function LetterPanel({
     onImport(file)
   }
 
-  return <details className="panel brief-panel" open={!collapsed}>
-    <summary className="brief-summary"><span className="section-icon"><Icon name="reader" /></span><span><span className="eyebrow">{collapsed ? 'SCOPE & AUTHORIZATION' : 'START HERE'}</span><b>{brief ? 'Engagement letter' : 'Import engagement letter'}</b>{brief && <small>{briefFilename}</small>}</span><span className={`tag ${brief ? 'good' : ''}`}>{brief ? 'Imported' : 'PDF · DOCX · TXT'}</span><Icon name="chevron" /></summary>
+  return <details className="panel brief-panel" open>
+    <summary className="brief-summary"><span className="section-icon"><Icon name="reader" /></span><span><span className="eyebrow">CLIENT LETTER</span><b>{brief ? 'Engagement letter' : 'Import engagement letter'}</b>{brief && <small>{briefFilename}</small>}</span><span className={`tag ${brief ? 'good' : ''}`}>{brief ? 'Imported' : 'PDF · DOCX · TXT'}</span><Icon name="chevron" /></summary>
     <div className="brief-body">
     {/* The whole box is the picker: clicks and Enter/Space forward to
         the hidden input, which clears itself after every pick so
@@ -38,9 +38,9 @@ export default function LetterPanel({
       <input id="brief-file" type="file" accept=".txt,.md,.pdf,.docx" hidden ref={briefFileRef}
         onChange={e => { const file = e.target.files?.[0] || null; e.target.value = ''; pickFile(file) }} />
       <small>{agentBusy('reader') ? 'Extracting the scope, targets, and rules of engagement.' : 'Or click to browse. PDF, Word, Markdown or text, up to 5 MB.'}</small>
-      <span className="drop-caption">Scope and rules are reviewed before any command runs.</span>
     </div> : <>
       <div className="brief-toolbar"><p className="brief-meta"><b>{brief.client_name || 'Client'}</b>{brief.engagement_ref && <> · <code>{brief.engagement_ref}</code></>}{brief.test_window && <> · test window {brief.test_window}</>}</p><button className="secondary compact" onClick={onClear} disabled={busy}>Clear letter</button></div>
+      {warnings.map(warning => <p className="inline-error" role="alert" key={warning}>{warning}</p>)}
       <div className="brief-targets">
         {brief.targets.map((t, i) => {
           const registered = targets.some(existing => existing.scope_domain_ip === t.address)

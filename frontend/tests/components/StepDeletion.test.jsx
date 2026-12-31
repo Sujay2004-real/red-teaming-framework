@@ -1,9 +1,10 @@
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import App from '../../src/App'
 import { setOperatorKey } from '../../src/lib/api'
 
+beforeEach(() => { vi.stubGlobal('confirm', vi.fn(() => true)) })
 afterEach(() => { setOperatorKey(''); vi.unstubAllGlobals() })
 const response = (data, status = 200) => Promise.resolve({ ok: status < 400, status, json: async () => structuredClone(data) })
 
@@ -73,4 +74,16 @@ test('failed deletion leaves the command available and displays the server error
   expect(await screen.findByText('The plan changed; reload before deleting a step')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Delete step 1' })).toBeEnabled()
   expect(screen.getByText('curl -I http://lab.test', { selector: '.command-preview' })).toBeInTheDocument()
+})
+
+test('declining the confirmation keeps the step', async () => {
+  const fetch = workspace([step()], [])
+  window.confirm.mockReturnValue(false)
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: /#3.*Lab/ }))
+  await user.click(screen.getByRole('button', { name: 'Plan' }))
+  await user.click(screen.getByRole('button', { name: 'Delete step 1' }))
+  expect(window.confirm).toHaveBeenCalled()
+  expect(fetch.mock.calls.some(([, options]) => options?.method === 'DELETE')).toBe(false)
 })

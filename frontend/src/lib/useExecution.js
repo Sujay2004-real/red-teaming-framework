@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { LIVE_POLL_MS } from './api'
+import { parseUtc } from './format'
 
 export function useExecution(selected, request, onComplete, onError) {
   const [live, setLive] = useState(null)
@@ -10,21 +11,23 @@ export function useExecution(selected, request, onComplete, onError) {
   useEffect(() => {
     if (!executionId) return
     const controller = new AbortController()
-    let timer, cursor = 0, output = ''
+    let timer, cursor = 0, output = '', failures = 0
     const tick = async () => {
       try {
         const data = await request(`/assessments/${assessmentId}/executions/${executionId}/live?cursor=${cursor}`, { signal: controller.signal })
         if (controller.signal.aborted) return
+        failures = 0
         output = (data.reset ? data.output : output + data.output).slice(-200000)
         cursor = data.cursor
-        const elapsed = data.started_at ? Math.max(0, Math.floor((Date.now() - new Date(data.started_at + (/Z$|[+-]\d\d:\d\d$/.test(data.started_at) ? '' : 'Z'))) / 1000)) : 0
+        const elapsed = data.started_at ? Math.max(0, Math.floor((Date.now() - parseUtc(data.started_at)) / 1000)) : 0
         setLive({ ...data, output, elapsed, assessmentId, id: executionId })
         if (!data.running) { await callbacks.current.onComplete(assessmentId, executionId); return }
       } catch (error) {
         if (controller.signal.aborted) return
-        callbacks.current.onError(error.message)
+        // Report an outage once, then retry quietly and less often.
+        if (failures++ === 0) callbacks.current.onError(error.message)
       }
-      timer = setTimeout(tick, LIVE_POLL_MS)
+      timer = setTimeout(tick, Math.min(10_000, LIVE_POLL_MS * 2 ** failures))
     }
     tick()
     return () => { controller.abort(); clearTimeout(timer) }

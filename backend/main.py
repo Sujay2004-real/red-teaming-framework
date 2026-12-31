@@ -11,7 +11,7 @@ from typing import Optional
 from fastapi import Depends, FastAPI, HTTPException, UploadFile, File, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, sessionmaker, load_only
 from sqlalchemy.exc import IntegrityError
 from pathlib import Path
@@ -1395,6 +1395,9 @@ def schedule_auto_recommendations(assessment_id, trigger_execution_id, sessions=
     return task
 
 
+EVIDENCE_ACCESS_ORIGIN = 'evidence_access'
+
+
 @app.get('/assessments/{assessment_id}/recommendations', dependencies=PROTECTED)
 def get_recommendations(assessment_id: int, db: Session = Depends(get_db)):
     """The automatic recommendation feed for an assessment.
@@ -1407,11 +1410,13 @@ def get_recommendations(assessment_id: int, db: Session = Depends(get_db)):
     row = db.query(Assessment).filter(Assessment.id == assessment_id).first()
     if not row:
         raise HTTPException(404, 'Assessment not found')
-    records = db.query(Recommendation).filter(
-        Recommendation.assessment_id == assessment_id
-    ).order_by(Recommendation.id.desc()).limit(20).all()
-    total = db.query(Recommendation).filter(
-        Recommendation.assessment_id == assessment_id).count()
+    # The same table stores the audit record of each evidence reveal. Those rows
+    # are not proposals: they carry no candidates, and the UI cannot render one.
+    proposals = db.query(Recommendation).filter(
+        Recommendation.assessment_id == assessment_id,
+        or_(Recommendation.origin.is_(None), Recommendation.origin != EVIDENCE_ACCESS_ORIGIN))
+    records = proposals.order_by(Recommendation.id.desc()).limit(20).all()
+    total = proposals.count()
     return {
         'assessment_id': assessment_id,
         'total': total,
@@ -2088,7 +2093,7 @@ def generate_report(assessment_id: int, db: Session = Depends(get_db)):
 
 
 def audit_raw_access(db, assessment_id, kind, identifier, attempt=None):
-    db.add(Recommendation(assessment_id=assessment_id, origin='evidence_access',
+    db.add(Recommendation(assessment_id=assessment_id, origin=EVIDENCE_ACCESS_ORIGIN,
         payload={'action': 'reveal', 'kind': kind, 'id': identifier, 'attempt': attempt}))
     db.commit()  # Access fails if the durable audit record cannot be written.
 

@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useApp } from '../lib/AppContext'
 import ProviderFields from './ProviderFields'
+import Tabs from './Tabs'
 
 // Provider / proxy / execution-engine configuration. Secrets are write-only:
 // the form blanks them after a save and shows only whether one is stored.
@@ -8,6 +10,13 @@ export default function ConfigurationPanel({ settings, setSettings, savedProvide
   const { busy, request, run, setNotice } = useApp()
   const [discovered, setDiscovered] = useState(null)
   const form = useRef(null)
+  const [tab, setTab] = useState(0)
+  // The browser cannot point at a field on a hidden tab, and would refuse to
+  // save without saying why. Show the tab before it tries.
+  const revealInvalid = event => {
+    const index = event.target.closest('[data-tab]')?.dataset.tab
+    if (index !== undefined && Number(index) !== tab) flushSync(() => setTab(Number(index)))
+  }
   const discoveryMatches = discovered && discovered.host === settings.ssh_host?.trim() && discovered.port === Number(settings.ssh_port || 22)
   const inspect = () => run('', async () => {
     await request('/settings', { method: 'PUT', body: JSON.stringify({ ssh_host: settings.ssh_host, ssh_port: Number(settings.ssh_port || 22) }) })
@@ -28,16 +37,17 @@ export default function ConfigurationPanel({ settings, setSettings, savedProvide
       <span className={settings.provider_ready ? 'tag good' : 'tag'}>{settings.provider_ready ? 'AI provider ready' : 'Fallback mode'}</span>
       <span className={settings.execution_mode === 'kali_vm' ? 'tag good' : 'tag'}>{settings.execution_mode === 'kali_vm' ? 'Kali VM engine' : 'Local engine'}</span>
     </div>
-    <form ref={form} onSubmit={onSave}>
+    <form ref={form} onSubmit={onSave} onInvalidCapture={revealInvalid}>
       <fieldset className="config-fields" disabled={busy}>
-      <ProviderFields settings={settings} setSettings={setSettings} savedProviderBaseUrl={savedProviderBaseUrl} />
+      <Tabs label="Configuration sections" active={tab} onChange={setTab} tabs={[{ name: 'AI provider', content:
+      <ProviderFields settings={settings} setSettings={setSettings} savedProviderBaseUrl={savedProviderBaseUrl} /> }, { name: 'Proxy', content:
       <fieldset className="config-section"><legend>Proxy · optional</legend>
       <label>HTTP/S proxy<input placeholder="http://proxy:8080" value={settings.proxy_url || ''} onChange={e => setSettings({ ...settings, proxy_url: e.target.value })} /><small>Clearing this also clears the credentials below.</small></label>
       <div className="split">
         <label>Username<input value={settings.proxy_username || ''} onChange={e => setSettings({ ...settings, proxy_username: e.target.value })} /></label>
         <label>Password<input type="password" placeholder={settings.proxy_password_configured ? 'Configured ••••••••' : 'Proxy password'} value={settings.proxy_password || ''} onChange={e => setSettings({ ...settings, proxy_password: e.target.value })} /><small>{settings.proxy_password_configured ? 'Leave blank to keep the stored password.' : 'Encrypted before storage and never returned by the API.'}</small></label>
       </div>
-      </fieldset>
+      </fieldset> }, { name: 'Where commands run', content:
       <fieldset className="config-section"><legend>Execution engine</legend>
       <p className="muted">Choose where approved commands run.</p>
       <label>Execution mode<select value={settings.execution_mode || 'local'} onChange={e => setSettings({ ...settings, execution_mode: e.target.value })}><option value="local">Local / Docker container</option><option value="kali_vm">Kali VM over SSH (attacker VM)</option></select><small>VM mode types every approved command into the Kali VM's tmux session and records the VM's identity with each run. On the VM console, run <code>tmux attach -t redteam</code> to watch it live.</small></label>
@@ -58,7 +68,7 @@ export default function ConfigurationPanel({ settings, setSettings, savedProvide
           {sshTest.install_hint && <small>Missing in the VM — run: <code>{sshTest.install_hint}</code></small>}
         </div>}
       </>}
-      </fieldset>
+      </fieldset> }]} />
       <button className="secondary" disabled={busy}>{busy ? 'Saving…' : 'Save configuration'}</button><small>Responses never return secret values.</small>
       </fieldset>
     </form>

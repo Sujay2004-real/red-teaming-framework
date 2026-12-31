@@ -87,6 +87,9 @@ def test_raw_evidence_is_encrypted_redacted_and_audited(workspace, monkeypatch):
     assert reveal.headers['cache-control'] == 'no-store'
     with sessions() as db:
         assert db.query(Recommendation).filter_by(origin='evidence_access').count() == 1
+    # The audit record shares a table with proposals but is not one.
+    feed = client.get(prefix + '/recommendations').json()
+    assert feed['recommendations'] == [] and feed['total'] == 0
     monkeypatch.setenv('REDTEAM_SECRET_KEY', Fernet.generate_key().decode())
     assert client.post(prefix + f'/executions/{eid}/evidence/reveal').status_code == 409
 
