@@ -1,5 +1,7 @@
 # Red Team Control Center
 
+<img src="docs/images/banner.svg" width="100%" alt="An in-scope nmap command is stamped in scope, then approved, then runs. An out-of-scope command is stamped out of scope and never runs.">
+
 **From authorized scope to evidence. Every command stays in your hands.**
 
 An AI-assisted red teaming workspace for reviewing plans, approving scanner
