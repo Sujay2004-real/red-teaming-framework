@@ -17,8 +17,8 @@ test('workspace search supports keyboard selection, traps Tab, and restores focu
   await user.click(trigger)
   const input = screen.getByRole('combobox', { name: 'Find a page or assessment' })
   expect(input).toHaveFocus()
-  await user.type(input, 'android')
-  expect(screen.getByRole('option', { name: /Phone demo/ })).toHaveAttribute('aria-selected', 'true')
+  await user.type(input, 'kali')
+  expect(screen.getByRole('option', { name: /Settings/ })).toHaveAttribute('aria-selected', 'true')
   await user.tab()
   expect(screen.getByRole('button', { name: 'Close workspace search' })).toHaveFocus()
   await user.tab()
@@ -30,7 +30,7 @@ test('workspace search supports keyboard selection, traps Tab, and restores focu
 
 test('a searched assessment opens by its persisted ID and page search opens the selected destination', async () => {
   const user = userEvent.setup(), onNavigate = vi.fn(), onAssessment = vi.fn()
-  render(<Launcher onNavigate={onNavigate} onAssessment={onAssessment} targets={[{ id: 2, name: 'My phone' }]} assessments={[{ id: 7, target_id: 2, objective: 'Verify authentication boundaries', status: 'awaiting_approval' }]} />)
+  render(<Launcher onNavigate={onNavigate} onAssessment={onAssessment} targets={[{ id: 2, name: 'My lab' }]} assessments={[{ id: 7, target_id: 2, objective: 'Verify authentication boundaries', status: 'awaiting_approval' }]} />)
   await user.click(screen.getByRole('button', { name: 'Open search' }))
   await user.type(screen.getByRole('combobox'), 'authentication')
   await user.keyboard('{Enter}')

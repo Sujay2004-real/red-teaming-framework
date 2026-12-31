@@ -131,6 +131,7 @@ test('connection tests respect native form validation and hide a fingerprint for
     return <ConfigurationPanel settings={settings} setSettings={setSettings} onTestSsh={testConnection} />
   }
   render(<AppContext.Provider value={{ request, run: (_agent, fn) => fn(), busy: false }}><Form /></AppContext.Provider>)
+  await user.click(screen.getByRole('tab', { name: 'Where commands run' }))
   await user.click(screen.getByRole('button', { name: 'Inspect host fingerprint' }))
   expect(await screen.findByRole('button', { name: 'Trust this fingerprint' })).toBeEnabled()
   await user.clear(screen.getByLabelText(/VM host/))
@@ -170,7 +171,7 @@ test('regenerating reports refreshes history and creating an assessment clears t
   await user.selectOptions(screen.getByLabelText('Target', { exact: true }), '1')
   await user.type(screen.getByLabelText('Objective'), 'New assessment')
   await user.click(screen.getByRole('button', { name: 'Generate command plan' }))
-  expect(await screen.findByText('ASSESSMENT #4 · PLAN v1')).toBeInTheDocument()
+  expect(await screen.findByText('#4 · plan v1')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page')
   await user.click(screen.getByRole('button', { name: 'Report', exact: true }))
   expect(screen.queryByRole('link', { name: 'Open generated report' })).not.toBeInTheDocument()

@@ -14,7 +14,7 @@ function RecordedOutput({ assessmentId, execution }) {
 }
 
 export default function CommandCard({ index, step, execution, live, elapsed, assessmentId, targetName,
-  capabilities, toolNames, busy, planDirty, saved, currentPhase, assessmentRunning, canRemove, onPatch, onRemove, onExecute, scenarioLocked = false, workflowNode, campaignControl = 'active', stepExplanation }) {
+  capabilities, toolNames, busy, planDirty, saved, currentPhase, assessmentRunning, canRemove, onPatch, onRemove, onExecute, scenarioLocked = false, workflowNode, campaignControl = 'active', stepExplanation, open = true, onToggle }) {
   const { setNotice } = useApp()
   const [outputOpen, setOutputOpen] = useState(false)
   const running = !!execution && !execution.complete
@@ -31,7 +31,8 @@ export default function CommandCard({ index, step, execution, live, elapsed, ass
     catch { setNotice('Copy unavailable; select the command text instead') }
   }
   return <div className={`step command-card${step.enabled === false ? ' disabled-step' : ''}${inFlight ? ' is-running' : successful ? ' is-complete' : executed ? ' is-failed' : ''}`}>
-    <div className="command-card-head"><span className="step-number">{index + 1}</span><b>{step.tool || 'New command'}</b><span className={`command-state ${successful ? 'step-complete' : executed ? 'step-failed' : ''}`}>{successful && <Icon name="check" />}{state}</span></div>
+    <button type="button" className="command-card-head" aria-expanded={open} onClick={onToggle}><span className="step-number">{index + 1}</span><b>{step.tool || 'New command'}</b><span className={`command-state ${successful ? 'step-complete' : executed ? 'step-failed' : ''}`}>{successful && <Icon name="check" />}{state}</span><Icon name="chevron" />{!open && <code className="command-preview">{step.command || 'No command yet'}</code>}</button>
+    {open && <div className="command-card-body">
     <code className="command-preview">{step.command || 'Add a command in the editor below.'}</code>
     <p className="command-purpose">{step.reason || 'Review this command and confirm it is within the authorized scope.'}</p>
     <StepExplanation assessmentId={assessmentId} index={index} step={step} initial={stepExplanation} />
@@ -53,5 +54,6 @@ export default function CommandCard({ index, step, execution, live, elapsed, ass
     {live && <div className="live-terminal" role="region" aria-label="Live command output"><div className="terminal-bar"><span className="terminal-dot" /><span className="terminal-title">{targetName} · live</span><span className="terminal-status">{live.running ? `Running · ${elapsed}s` : 'Finishing…'}</span></div><pre className="terminal-body"><span className="terminal-prompt">$ {step.command}</span>{'\n'}{live.output || 'Waiting for command output…'}</pre></div>}
     {executed && !live && <div className="recorded-output"><button type="button" className="text-button" aria-expanded={outputOpen} onClick={() => setOutputOpen(v => !v)}><Icon name="activity" />{outputOpen ? 'Hide recorded output' : 'Show recorded output'}<Icon name="chevron" /></button>{outputOpen && <RecordedOutput assessmentId={assessmentId} execution={execution} />}</div>}
     <div className="step-actions"><button type="button" className="secondary compact" onClick={copy} disabled={!step.command}>Copy command</button>{canRemove && <button type="button" className="danger compact" aria-label={`Delete step ${index + 1}`} onClick={onRemove} disabled={busy || inFlight || assessmentRunning || (saved && planDirty) || ['stopped', 'completed'].includes(campaignControl)}>Delete step</button>}<button type="button" disabled={workflowBlocked || busy || step.enabled === false || inFlight || (executed && !retryable) || planDirty || !saved || assessmentRunning || !step.command || (step.phase || 'recon') !== currentPhase} onClick={onExecute}>{!executed && !inFlight && <Icon name="shield" />}{buttonLabel}</button></div>
+    </div>}
   </div>
 }

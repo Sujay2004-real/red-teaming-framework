@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import './workspace.css'
 import { useAssessment } from './lib/useAssessment'
@@ -7,11 +7,11 @@ import { useRecommendations } from './lib/useRecommendations'
 import ReportVersions from './components/ReportVersions'
 import ScopePolicy from './components/ScopePolicy'
 import {
-  API, HEALTH_POLL_MS,
+  API, HEALTH_POLL_MS, UNREACHABLE,
   createRequest, fetchProtectedObjectUrl, getOperatorKey, loadStoredKey, setOperatorKey,
 } from './lib/api'
 import {
-  FALLBACK_CAPABILITIES, engagementPhases, PHASE_LABEL, PLAN_SOURCE_NOTE, samePlan, suggestedObjective,
+  FALLBACK_CAPABILITIES, engagementPhases, PHASE_LABEL, PLAN_SOURCE_NOTE, rulesDiffer, samePlan, suggestedObjective,
 } from './lib/constants'
 import { AppContext } from './lib/AppContext'
 import ApiKeyGate from './components/ApiKeyGate'
@@ -35,9 +35,11 @@ import Icon from './components/Icon'
 import WorkspaceChrome from './components/WorkspaceChrome'
 import WorkspaceWelcome from './components/WorkspaceWelcome'
 import CommandPalette from './components/CommandPalette'
+import CopyBlock from './components/CopyBlock'
+import NextAction from './components/NextAction'
+import ErrorBoundary from './components/ErrorBoundary'
 import { PAGE_DETAILS } from './lib/workspace'
-
-const PhoneDemo = lazy(() => import('./components/PhoneDemo'))
+import { ASSESSMENT_TABS, formatRoute, parseRoute } from './lib/route'
 
 // The single-page control center. App owns the shared state and the request
 // lifecycle; each panel in components/ renders one slice of it and receives
@@ -45,7 +47,13 @@ const PhoneDemo = lazy(() => import('./components/PhoneDemo'))
 // server-confirmed state.
 function App() {
   const [targets, setTargets] = useState([]), [assessments, setAssessments] = useState([])
-  const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false)
+  // A failure has to look different from a confirmation and stay until read.
+  const [message, setMessage] = useState({ text: '', kind: 'info' }), [busy, setBusy] = useState(false)
+  const notice = message.text
+  const setNotice = text => setMessage({ text, kind: 'info' })
+  const showError = text => setMessage({ text, kind: 'error' })
+  const [ready, setReady] = useState(false), [principal, setPrincipal] = useState(null)
+  const routed = useRef(false), handled = useRef(new Set())
   const [page, setPage] = useState('Assessments'), [tab, setTab] = useState('Overview')
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -56,7 +64,7 @@ function App() {
   const [catalogPage, setCatalogPage] = useState(0), [catalogTotal, setCatalogTotal] = useState(0)
   const [reportedTotal, setReportedTotal] = useState(null)
   const refreshVersion = useRef(0)
-  const refreshRef = useRef(null)
+  const recoverRef = useRef(null)
   const savedSettings = useRef({})
   const [savedExecutionMode, setSavedExecutionMode] = useState('local')
   const [reportRevision, setReportRevision] = useState(0)
@@ -85,7 +93,7 @@ function App() {
   const [promptTargetIds, setPromptTargetIds] = useState([])
   const [promptText, setPromptText] = useState('')
   // The parsed client engagement letter: what the agent was asked to do.
-  const [brief, setBrief] = useState(null), [briefFilename, setBriefFilename] = useState(''), [briefText, setBriefText] = useState('')
+  const [brief, setBrief] = useState(null), [briefFilename, setBriefFilename] = useState(''), [briefText, setBriefText] = useState(''), [briefWarnings, setBriefWarnings] = useState([])
   // AI stays off until the operator chooses a preset or a custom provider.
   const [settings, setSettings] = useState({ gemini_api_key: '', api_base_url: '', model_name: '', proxy_url: '', proxy_username: '', proxy_password: '', gemini_configured: false, proxy_configured: false, proxy_password_configured: false, provider_ready: false, execution_mode: 'local', ssh_host: '', ssh_port: 22, ssh_username: '', ssh_password: '', ssh_password_configured: false })
   const [savedProviderBaseUrl, setSavedProviderBaseUrl] = useState('')
@@ -137,14 +145,15 @@ function App() {
   const refresh = async ({ replaceSettings = false } = {}) => {
     const version = ++refreshVersion.current
     const requestKey = getOperatorKey()
-    let t, a, s, c
+    let t, a, s, c, me
     try {
-      [t, a, s, c] = await Promise.all([request('/targets/'), request(`/catalog/assessments?offset=${catalogPage * 30}&limit=30`), request('/settings'), request('/capabilities').catch(() => null)])
+      [t, a, s, c, me] = await Promise.all([request('/targets/'), request(`/catalog/assessments?offset=${catalogPage * 30}&limit=30`), request('/settings'), request('/capabilities').catch(() => null), request('/team/me').catch(() => null)])
     } catch (error) {
       if (version !== refreshVersion.current || requestKey !== getOperatorKey()) return
       throw error
     }
     if (version !== refreshVersion.current || requestKey !== getOperatorKey()) return
+    setReady(true); setPrincipal(me)
     setTargets(t); setAssessments(a.items); setCatalogTotal(a.total)
     const previousSettings = savedSettings.current
     savedSettings.current = s
@@ -162,14 +171,27 @@ function App() {
     if (catalogPage > 0 && catalogPage * 30 >= a.total) setCatalogPage(Math.max(0, Math.ceil(a.total / 30) - 1))
     if (Array.isArray(c) && c.length) setCapabilities(c)
   }
-  useEffect(() => { refreshRef.current = refresh })
-  const { selected, draftPlan, setDraftPlan, openAssessment, reloadAssessment, clearAssessment } = useAssessment(request, setNotice)
+  const { selected, draftPlan, setDraftPlan, openAssessment, reloadAssessment, clearAssessment } = useAssessment(request, showError)
   const { runningStep, liveExec, liveElapsed } = useExecution(selected, request,
-    async id => { await reloadAssessment(id); await refresh(); pushFeed('Execution finished; evidence and attempt history are available in Activity.') }, setNotice)
-  useRecommendations(selected?.id, request, batch => { setNextProposals(batch); setPickedCandidates(new Set()) })
+    async id => { await reloadAssessment(id); await refresh(); pushFeed('Execution finished; evidence and attempt history are available in Activity.') }, showError)
+  useRecommendations(selected?.id, request, batch => { if (handled.current.has(batch.id)) return; setNextProposals(batch); setPickedCandidates(new Set()) })
+  // A proposal belongs to the phase it was drawn for. Once the assessment has
+  // moved on, or the operator has answered it, it must not come back.
+  const proposals = nextProposals?.phase === (selected?.current_phase || 'recon') ? nextProposals : null
+  const closeProposals = () => { if (nextProposals?.id) handled.current.add(nextProposals.id); setNextProposals(null); setPickedCandidates(new Set()) }
   /* eslint-disable react-hooks/exhaustive-deps */
-  useEffect(() => { refresh().catch(e => setNotice(e.message)).finally(() => setLoading(false)) }, [catalogPage])
+  useEffect(() => { refresh().catch(e => showError(e.message)).finally(() => setLoading(false)) }, [catalogPage])
   /* eslint-enable react-hooks/exhaustive-deps */
+
+  // After an outage everything on screen may be stale, the open assessment
+  // included, and the message about the outage is no longer true.
+  useEffect(() => {
+    recoverRef.current = () => {
+      setMessage(current => current.text === UNREACHABLE ? { text: '', kind: 'info' } : current)
+      refresh().catch(() => { })
+      if (selected) reloadAssessment(selected.id)
+    }
+  })
 
   // Saving the key retries the whole refresh immediately, so the operator
   // sees the workspace the moment the key is right instead of reloading.
@@ -202,7 +224,7 @@ function App() {
         const timer = setTimeout(() => controller.abort(), 5000)
         try { up = (await fetch(API + '/health', { signal: controller.signal })).ok } finally { clearTimeout(timer) }
       } catch { up = false }
-      if (up && backendUpRef.current === false) refreshRef.current?.().catch(() => { })
+      if (up && backendUpRef.current === false) recoverRef.current?.()
       backendUpRef.current = up
       setBackendUp(up)
     }
@@ -213,7 +235,7 @@ function App() {
   // The agent argument lights the matching crew card for exactly as long as
   // the request is in flight; the finally clause guarantees it clears even on
   // failure, so no agent is ever left "working" after a crash.
-  const run = async (agent, fn) => { if (busyRef.current) return; busyRef.current = true; setBusy(true); setNotice(''); setActiveAgent(agent || ''); try { await fn() } catch (e) { setNotice(e.message) } finally { busyRef.current = false; setBusy(false); setActiveAgent('') } }
+  const run = async (agent, fn) => { if (busyRef.current) return; busyRef.current = true; setBusy(true); setNotice(''); setActiveAgent(agent || ''); try { await fn() } catch (e) { showError(e.message) } finally { busyRef.current = false; setBusy(false); setActiveAgent('') } }
   // Buttons explain themselves while their own agent works, so a minute-long
   // request reads as progress instead of a dead UI.
   const agentBusy = agent => busy && activeAgent === agent
@@ -229,8 +251,7 @@ function App() {
     ssh_fingerprint: settings.ssh_fingerprint || '', ssh_private_key: settings.ssh_private_key || '', ssh_key_passphrase: settings.ssh_key_passphrase || '',
     ssh_username: settings.ssh_username || '', ssh_password: settings.ssh_password || '',
   })
-  const saveSettings = e => run('', async () => {
-    e.preventDefault()
+  const saveSettings = e => { e.preventDefault(); return run('', async () => {
     // Compare against what was stored before this save. Testing the submitted
     // proxy_url alone announced "clearing the proxy URL also cleared its stored
     // credentials" to every operator who had never configured a proxy at all.
@@ -240,7 +261,7 @@ function App() {
     setSettings(v => ({ ...v, gemini_api_key: '', proxy_password: '', ssh_password: '', ssh_private_key: '', ssh_key_passphrase: '' }))
     await refresh({ replaceSettings: true })
     setNotice(clearedProxy ? 'Settings saved. Clearing the proxy URL also cleared its stored credentials.' : clearedVm ? 'Settings saved. Clearing the VM host also cleared its stored password.' : 'Settings saved. Secrets are masked after storage.')
-  })
+  }) }
   // Saves the form first, then connects: the endpoint tests the stored
   // configuration, so what gets verified is what executions will use.
   const testSshConnection = () => run('', async () => {
@@ -261,8 +282,20 @@ function App() {
       throw e
     }
   })
-  const addTarget = e => run('registrar', async () => { e.preventDefault(); await request('/targets/', { method: 'POST', body: JSON.stringify({ ...target, criticality: Math.min(100, Math.max(0, Number(target.criticality) || 0)), authorized_scopes: target.authorized_scopes.split(',').map(x => x.trim()).filter(Boolean), exploitation_authorized: !!target.exploitation_authorized, aggressive_lab: !!(target.exploitation_authorized && target.aggressive_lab) }) }); setTarget({ name: '', scope_domain_ip: '', authorized_scopes: '', criticality: 70, exploitation_authorized: false, aggressive_lab: false }); await refresh(); pushFeed(`Registered “${target.name}” as an authorized target.`) })
-  const createAssessment = e => run('planner', async () => { e.preventDefault(); let requirements = assessment.requirements; if (requirementFile) { const form = new FormData(); form.append('file', requirementFile); const data = await request('/requirements/extract', { method: 'POST', body: form }); requirements = data.text } const selectedTarget = targets.find(t => t.id === Number(assessment.target_id)); const briefApplies = !!brief && !!selectedTarget && brief.targets.some(t => t.address === selectedTarget.scope_domain_ip); const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ ...assessment, target_id: Number(assessment.target_id), requirements, ...(briefApplies ? { engagement_brief: brief } : {}) }) }); setAssessment({ target_id: '', objective: '', requirements: '' }); setRequirementFile(null); await refresh(); await openWorkspaceAssessment(a.id); pushFeed(`Drafted a ${a.plan.length}-step plan for assessment #${a.id}. Nothing runs until you approve it.`, a.plan_source === 'ai-filtered' ? 'ok' : 'info'); const dropped = a.restricted_steps_dropped || 0; setNotice((PLAN_SOURCE_NOTE[a.plan_source] || '') + (dropped ? ` Removed ${dropped} step${dropped > 1 ? 's' : ''} using tools the client's letter restricts for this target.` : '')) })
+  const addTarget = e => {
+    e.preventDefault()
+    return run('registrar', async () => {
+      const created = await request('/targets/', { method: 'POST', body: JSON.stringify({ ...target, criticality: Math.min(100, Math.max(0, Number(target.criticality) || 0)), authorized_scopes: target.authorized_scopes.split(',').map(x => x.trim()).filter(Boolean), exploitation_authorized: !!target.exploitation_authorized, aggressive_lab: !!(target.exploitation_authorized && target.aggressive_lab) }) })
+      // The backend keeps the existing record, so none of the rules typed here
+      // took effect. Saying "registered" would misstate what is enforced.
+      if (created.already_registered) throw new Error(`${created.scope_domain_ip} is already registered as “${created.name}”. Its existing scope and rules still apply; nothing in this form was saved.`)
+      setTarget({ name: '', scope_domain_ip: '', authorized_scopes: '', criticality: 70, exploitation_authorized: false, aggressive_lab: false })
+      await refresh()
+      pushFeed(`Registered “${created.name}” as an authorized target.`)
+      setNotice(`“${created.name}” is registered. Next, create an assessment for it.`)
+    })
+  }
+  const createAssessment = e => run('planner', async () => { e.preventDefault(); let requirements = assessment.requirements, warnings = []; if (requirementFile) { const form = new FormData(); form.append('file', requirementFile); const data = await request('/requirements/extract', { method: 'POST', body: form }); requirements = data.text; warnings = data.warnings || [] } const selectedTarget = targets.find(t => t.id === Number(assessment.target_id)); const briefApplies = !!brief && !!selectedTarget && brief.targets.some(t => t.address === selectedTarget.scope_domain_ip); const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ ...assessment, target_id: Number(assessment.target_id), requirements, ...(briefApplies ? { engagement_brief: brief } : {}) }) }); setAssessment({ target_id: '', objective: '', requirements: '' }); setRequirementFile(null); await refresh(); await openWorkspaceAssessment(a.id); pushFeed(`Drafted a ${a.plan.length}-step plan for assessment #${a.id}. Nothing runs until you approve it.`, a.plan_source === 'ai-filtered' ? 'ok' : 'info'); const dropped = a.restricted_steps_dropped || 0; setNotice((PLAN_SOURCE_NOTE[a.plan_source] || '') + (dropped ? ` Removed ${dropped} step${dropped > 1 ? 's' : ''} using tools the client's letter restricts for this target.` : '') + warnings.map(text => ` ${text}`).join('')) })
   // The second way in: the operator picks one or more registered targets
   // and writes the engagement as their own prompt. The prompt becomes the
   // objective the planner plans from — with an AI provider configured it
@@ -277,10 +310,21 @@ function App() {
     const picked = promptTargetIds.map(id => targets.find(t => t.id === id)).filter(Boolean)
     if (!picked.length) throw new Error('The selected targets are no longer registered; pick again.')
     let firstId = null, totalDropped = 0
-    for (const t of picked) {
-      const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ target_id: t.id, objective: text }) })
-      totalDropped += a.restricted_steps_dropped || 0
-      if (firstId === null) firstId = a.id
+    const drafted = []
+    try {
+      for (const t of picked) {
+        const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ target_id: t.id, objective: text }) })
+        totalDropped += a.restricted_steps_dropped || 0
+        drafted.push(t.id)
+        if (firstId === null) firstId = a.id
+      }
+    } catch (error) {
+      if (!drafted.length) throw error
+      // Keep only the unfinished targets selected, so trying again cannot
+      // create a second assessment for the ones that worked.
+      setPromptTargetIds(ids => ids.filter(id => !drafted.includes(id)))
+      await refresh()
+      throw new Error(`Drafted ${drafted.length} of ${picked.length} plans, then stopped: ${error.message} The remaining targets are still selected, so you can try again.`, { cause: error })
     }
     await refresh(); await openWorkspaceAssessment(firstId)
     setPromptTargetIds([])
@@ -289,7 +333,7 @@ function App() {
   })
   const togglePromptTarget = id => setPromptTargetIds(ids => ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id])
   const savePlan = () => run('planner', async () => { const id = selected.id; await request(`/assessments/${id}/plan`, { method: 'PUT', body: JSON.stringify({ plan: draftPlan, plan_version: selected.plan_version }) }); await reloadAssessment(id, { discardDraft: true }); await refresh(); pushFeed(`Saved the edited plan for assessment #${id}.`); setNotice('Command plan saved and ready for individual approval.') })
-  const deleteStep = index => run('planner', async () => {
+  const deleteStep = index => window.confirm(`Delete step ${index + 1} from this plan? This cannot be undone. Any recorded evidence is kept.`) && run('planner', async () => {
     const id = selected.id
     await request(`/assessments/${id}/steps/${index}`, { method: 'DELETE', body: JSON.stringify({ plan_version: selected.plan_version }) })
     await reloadAssessment(id, { discardDraft: true })
@@ -340,7 +384,7 @@ function App() {
     return run('reader', async () => {
       const form = new FormData(); form.append('file', file)
       const data = await request('/engagement/parse', { method: 'POST', body: form })
-      setBrief(data.engagement); setBriefFilename(data.filename); setBriefText(data.text || '')
+      setBrief(data.engagement); setBriefFilename(data.filename); setBriefText(data.text || ''); setBriefWarnings(data.warnings || [])
       const n = data.engagement.targets.length
       pushFeed(`Read “${data.filename}” — ${n} authorized target${n > 1 ? 's' : ''}, ${data.engagement.objectives?.length || 0} objectives, ${data.engagement.out_of_scope?.length || 0} out-of-scope item${(data.engagement.out_of_scope?.length || 0) !== 1 ? 's' : ''}.`, 'ok')
       setNotice(`I've read “${data.filename}” — ${n} authorized target${n > 1 ? 's' : ''} found. Review the brief and register each target below.`)
@@ -380,41 +424,56 @@ function App() {
   // show as 6" bug). Clear the workspace first for a genuinely fresh run.
   const setupFromBrief = () => run('registrar', async () => {
     let firstId = null, registered = 0, drafted = 0, skipped = 0
+    const keptRules = []
     const letterRef = brief.engagement_ref
-    const existingPlanFor = targetId => letterRef
-      ? assessments.find(a => a.target_id === targetId && a.engagement_brief?.engagement_ref === letterRef)
-      : null
-    for (const t of brief.targets) {
-      const existing = targets.find(x => x.scope_domain_ip === t.address)
-      const created = existing || await request('/targets/', {
-        method: 'POST', body: JSON.stringify({
-          name: t.name || t.address,
-          scope_domain_ip: t.address,
-          authorized_scopes: (t.scopes && t.scopes.length) ? t.scopes : [t.address],
-          criticality: Number.isFinite(t.criticality) ? t.criticality : 70,
-          restricted_tools: t.restricted_tools || [],
-          exploitation_authorized: !!t.exploitation_authorized,
-        engagement_policy: reviewedPolicy,
+    // Ask the backend rather than the sidebar: the sidebar holds one page of
+    // assessments and no letter reference, so it can never answer this.
+    const prior = new Map()
+    for (let offset = 0, total = 1; letterRef && offset < total; offset += 100) {
+      const found = await request(`/catalog/assessments?engagement_ref=${encodeURIComponent(letterRef)}&offset=${offset}&limit=100`)
+      total = found.total
+      for (const item of found.items) if (!prior.has(item.target_id)) prior.set(item.target_id, item.id)
+    }
+    try {
+      for (const t of brief.targets) {
+        const existing = targets.find(x => x.scope_domain_ip === t.address)
+        const created = existing || await request('/targets/', {
+          method: 'POST', body: JSON.stringify({
+            name: t.name || t.address,
+            scope_domain_ip: t.address,
+            authorized_scopes: (t.scopes && t.scopes.length) ? t.scopes : [t.address],
+            criticality: Number.isFinite(t.criticality) ? t.criticality : 70,
+            restricted_tools: t.restricted_tools || [],
+            exploitation_authorized: !!t.exploitation_authorized,
+            engagement_policy: reviewedPolicy,
+          })
         })
-      })
-      if (!existing) registered++
-      const prior = existingPlanFor(created.id)
-      if (prior) {
-        skipped++
-        if (firstId === null) firstId = prior.id
-        continue
+        if (!existing) registered++
+        else if (rulesDiffer(existing, t)) keptRules.push(existing.name)
+        if (prior.has(created.id)) {
+          skipped++
+          if (firstId === null) firstId = prior.get(created.id)
+          continue
+        }
+        setActiveAgent('planner')
+        const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ target_id: created.id, objective: suggestedObjective(brief, t), requirements: briefText, engagement_brief: brief }) })
+        drafted++
+        if (firstId === null) firstId = a.id
+        setActiveAgent('registrar')
       }
-      setActiveAgent('planner')
-      const a = await request('/assessments/', { method: 'POST', body: JSON.stringify({ target_id: created.id, objective: suggestedObjective(brief, t), requirements: briefText, engagement_brief: brief }) })
-      drafted++
-      if (firstId === null) firstId = a.id
-      setActiveAgent('registrar')
+    } catch (error) {
+      // Show what was created before the failure instead of a stale list.
+      if (registered || drafted) await refresh().catch(() => { })
+      throw error
     }
     await refresh(); if (firstId !== null) await openWorkspaceAssessment(firstId)
     pushFeed(`Set up the whole letter: ${registered} target${registered !== 1 ? 's' : ''} registered, ${drafted} plan${drafted !== 1 ? 's' : ''} drafted${skipped ? `, ${skipped} already set up earlier` : ''}. Each waits for your approval.`, 'ok')
-    setNotice(skipped
+    const summary = skipped
       ? `This letter was already set up: ${drafted} new plan${drafted !== 1 ? 's' : ''} drafted, ${skipped} target${skipped !== 1 ? 's' : ''} kept their existing assessment${skipped !== 1 ? 's' : ''}. Use “Clear workspace” first if you want a completely fresh run.`
-      : `All set — ${drafted} plan${drafted !== 1 ? 's' : ''} drafted from the letter. Review the commands, then approve each one when you're ready.`)
+      : `All set — ${drafted} plan${drafted !== 1 ? 's' : ''} drafted from the letter. Review the commands, then approve each one when you're ready.`
+    // The existing record wins, so a stricter letter is not enforced yet.
+    if (keptRules.length) showError(`${summary} Check the rules: ${keptRules.join(', ')} ${keptRules.length > 1 ? 'were' : 'was'} already registered with different rules from this letter, and the earlier rules still apply.`)
+    else setNotice(summary)
   })
   const toolNames = useMemo(() => new Set(capabilities.flatMap(group => (group.tools || []).map(tool => tool.name))), [capabilities])
   const executionByStep = useMemo(() => new Map((selected?.executions || []).map(execution => [execution.step_index, execution])), [selected])
@@ -535,11 +594,11 @@ function App() {
   })
 
   const addPickedCandidates = () => {
-    if (!nextProposals || !pickedCandidates.size) return
-    const chosen = nextProposals.candidates.filter((_, index) => pickedCandidates.has(index))
+    if (!proposals || !pickedCandidates.size) return
+    const chosen = proposals.candidates.filter((_, index) => pickedCandidates.has(index))
     setDraftPlan(plan => [...plan, ...chosen])
-    setNextProposals(null)
-    setPickedCandidates(new Set())
+    closeProposals()
+    setTab('Plan')
     pushFeed(`Added ${chosen.length} proposed step${chosen.length !== 1 ? 's' : ''} to the plan for assessment #${selected.id}. Save the plan so approvals run them.`, 'ok')
     setNotice(`Added ${chosen.length} proposed step${chosen.length !== 1 ? 's' : ''} to the plan — review and edit them, then save the plan.`)
   }
@@ -548,6 +607,7 @@ function App() {
   // workspace or one assessment must drop it all, or the panels would keep
   // describing an assessment the backend no longer has.
   const forgetAssessment = () => { clearAssessment(); setReportUrl(''); setNextProposals(null); setPickedCandidates(new Set()) }
+  const clearBrief = () => { setBrief(null); setBriefFilename(''); setBriefText(''); setBriefWarnings([]) }
   const deleteAssessment = id => {
     if (!window.confirm(`Delete assessment #${id} with its executions, findings and report? This cannot be undone.`)) return
     run('', async () => {
@@ -568,7 +628,7 @@ function App() {
     run('', async () => {
       const d = await request('/workspace/reset', { method: 'POST' })
       forgetAssessment()
-      setBrief(null); setBriefFilename(''); setBriefText('')
+      clearBrief()
       setAssessment({ target_id: '', objective: '', requirements: '' }); setRequirementFile(null)
       setPromptTargetIds([]); setPromptText(''); setFeed([])
       await refresh()
@@ -602,28 +662,34 @@ function App() {
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [planDirty])
-  const lock = () => { refreshVersion.current++; setOperatorKey(''); setApiKey(''); setKeyInput(''); setKeyError(''); setKeyPrompt(true); setSearchOpen(false); setPresenting(false); forgetAssessment(); setTargets([]); setAssessments([]); setCatalogTotal(0); setReportedTotal(null); setSettings({}); savedSettings.current = {}; setSshTest(null); setFeed([]) }
-  const navigateAssessment = async id => {
-    if (selected?.id === id) { setPage('Assessments'); setSidebarOpen(false); requestAnimationFrame(() => assessmentView.current?.focus()); return }
-    if (planDirty && !window.confirm('Discard unsaved plan edits?')) return
-    await openWorkspaceAssessment(id)
+  const lock = () => { refreshVersion.current++; setOperatorKey(''); setApiKey(''); setKeyInput(''); setKeyError(''); setKeyPrompt(true); setSearchOpen(false); setPresenting(false); forgetAssessment(); setTargets([]); setAssessments([]); setCatalogTotal(0); setReportedTotal(null); setSettings({}); savedSettings.current = {}; setSshTest(null); setFeed([]); setPrincipal(null); clearBrief(); setPromptText(''); setPromptTargetIds([]); setRequirementFile(null); setAssessment({ target_id: '', objective: '', requirements: '' }); setPage('Assessments') }
+  const navigateAssessment = async (id, tab) => {
+    if (selected?.id === id) { setPage('Assessments'); if (tab) setTab(tab); setSidebarOpen(false); requestAnimationFrame(() => assessmentView.current?.focus()); return true }
+    if (planDirty && !window.confirm('Discard unsaved plan edits?')) return false
+    return openWorkspaceAssessment(id, tab)
+  }
+  const closeAssessment = () => {
+    if (planDirty && !window.confirm('Discard unsaved plan edits?')) return false
+    forgetAssessment(); setPresenting(false); setPage('Assessments'); window.scrollTo(0, 0)
+    return true
   }
   const startAssessment = (event, action) => {
     event?.preventDefault()
     if (planDirty && !window.confirm('Discard unsaved plan edits and create a new assessment?')) return
     action(event)
   }
-  const openWorkspaceAssessment = async id => {
+  const openWorkspaceAssessment = async (id, tab = 'Overview') => {
     const opened = await openAssessment(id)
     if (opened) {
-      setNextProposals(null); setPickedCandidates(new Set()); setReportUrl(''); setTab('Overview')
+      setNextProposals(null); setPickedCandidates(new Set()); setReportUrl(''); setTab(tab)
       setPage('Assessments')
       setPresenting(false)
       setSidebarOpen(false)
       requestAnimationFrame(() => { assessmentView.current?.focus({ preventScroll: true }); assessmentView.current?.scrollIntoView({ block: 'start' }) })
     }
+    return !!opened
   }
-  const navigateWorkspace = name => { setPage(name); setPresenting(false); setSidebarOpen(false) }
+  const navigateWorkspace = name => { setPage(name); setPresenting(false); setSidebarOpen(false); window.scrollTo(0, 0) }
   const showImport = () => {
     setPage('Assessments'); setTab('Overview'); setPresenting(false)
     requestAnimationFrame(() => {
@@ -643,43 +709,83 @@ function App() {
     window.addEventListener('keydown', shortcuts)
     return () => window.removeEventListener('keydown', shortcuts)
   }, [apiKey, keyPrompt, searchOpen, presenting])
+  // The view is mirrored in the URL. The first pass reads it (reload, bookmark);
+  // after that navigation writes it, and Back or Forward reads it again.
+  const route = formatRoute({ page, assessmentId: selected?.id, tab })
+  const applyRoute = async () => {
+    const wanted = parseRoute(window.location.hash)
+    if (!wanted) return true
+    if (wanted.assessmentId) return navigateAssessment(wanted.assessmentId, wanted.tab)
+    if (wanted.page === 'Assessments' && selected) return closeAssessment()
+    navigateWorkspace(wanted.page)
+    return true
+  }
+  const applyRouteRef = useRef(null)
+  useEffect(() => { applyRouteRef.current = async () => { if (!await applyRoute()) window.history.replaceState(null, '', route) } })
+  useEffect(() => {
+    if (!ready || keyPrompt) return
+    if (!routed.current) { routed.current = true; if (parseRoute(window.location.hash)) { applyRouteRef.current(); return } }
+    if (window.location.hash !== route) window.history.pushState(null, '', route)
+  }, [ready, keyPrompt, route])
+  useEffect(() => {
+    if (!ready || keyPrompt) return
+    const back = () => applyRouteRef.current()
+    window.addEventListener('popstate', back)
+    return () => window.removeEventListener('popstate', back)
+  }, [ready, keyPrompt])
+  useEffect(() => { document.title = `${page === 'Assessments' && selected ? `#${selected.id} ${tab}` : page} · Red Team Control Center` }, [page, selected, tab])
+  const [noticeHeld, setNoticeHeld] = useState(false)
+  useEffect(() => {
+    if (!message.text || message.kind === 'error' || noticeHeld) return
+    const timer = setTimeout(() => setMessage({ text: '', kind: 'info' }), 12_000)
+    return () => clearTimeout(timer)
+  }, [message, noticeHeld])
   const app = { request, run, pushFeed, busy, activeAgent, agentBusy, notice, setNotice }
 
   if (keyPrompt) return <ApiKeyGate keyInput={keyInput} setKeyInput={setKeyInput} onSave={saveApiKey} remember={rememberKey} setRemember={setRememberKey} error={keyError} busy={keyBusy} backendUp={backendUp} />
   if (loading) return <main className="loading-screen" role="status"><div className="loading-mark" aria-hidden="true" /><p>Loading control center…</p></main>
 
+  if (!ready) return <main className="loading-screen connect-screen"><section className="panel" role="alert"><h1>{backendUp === false ? 'Waiting for the backend' : 'The workspace could not be loaded'}</h1><p>{notice || `Nothing is answering at ${API}.`}</p>{backendUp === false && <><p className="muted">Start it from the project folder. This page connects by itself as soon as it answers.</p><CopyBlock text="docker compose up" label="Copy the start command" /></>}<button type="button" onClick={() => refresh().then(() => setNotice('')).catch(e => showError(e.message))}>Try again</button></section></main>
+
+  const next = { selected, selectedTarget, nextDraftable, running: runningStep !== null, planDirty, canAnalyze, canReport, onReviewPlan: () => setTab('Plan'), onDraftPhase: draftPhase, onAnalyze: analyze, onReport: () => setTab('Report') }
+
   return <AppContext.Provider value={app}>
     <WorkspaceChrome page={page} onNavigate={navigateWorkspace} backendUp={backendUp} executionMode={savedExecutionMode} apiKey={apiKey} onLock={lock} onSearch={() => setSearchOpen(true)} presenting={presenting} onTogglePresentation={() => setPresenting(value => !value)} canPresent={page === 'Assessments' && !!selected}>
       {busy && <div className="busy-bar" aria-hidden="true" />}
       {backendUp === false && <div className="offline-banner" role="status">Backend offline at <code>{API}</code>. Start the backend to resume your work.</div>}
-      {notice && <div className="notice workspace-notice" role="status"><span>{notice}</span><button aria-label="Dismiss notification" onClick={() => setNotice('')}><Icon name="close" /></button></div>}
-      {(page !== 'Assessments' || !selected) && <div className="page-heading"><div><span className="eyebrow">{page === 'Phone demo' ? 'LIVE DEMONSTRATIONS' : 'CONTROL CENTER'}</span><h1>{PAGE_DETAILS[page].title}</h1><p>{PAGE_DETAILS[page].description}</p></div><span className="workspace-label"><span className="accent-dot" />Operator-led</span></div>}
-      {page === 'Assessments' && <section className="stats" aria-label="Workspace totals"><div><Icon name="target" /><b>{targets.length}</b><span>Authorized targets</span></div><div><Icon name="planner" /><b>{catalogTotal}</b><span>Assessments</span></div><div><Icon name="reporter" /><b>{reportedTotal ?? '—'}</b><span>Reports completed</span></div><div><Icon name="analyst" /><b>{settings.provider_ready ? 'AI' : 'Local'}</b><span>{settings.provider_ready ? 'Provider configured' : 'Deterministic analyzer'}</span></div></section>}
+      {principal?.role === 'viewer' && <div className="offline-banner" role="note">You are signed in as {principal.name} with a viewer key. You can read everything here; creating, approving and analyzing need an operator key.</div>}
+      {notice && <div className={`notice workspace-notice ${message.kind}`} role={message.kind === 'error' ? 'alert' : 'status'} onMouseEnter={() => setNoticeHeld(true)} onMouseLeave={() => setNoticeHeld(false)} onFocus={() => setNoticeHeld(true)} onBlur={() => setNoticeHeld(false)}><span>{notice}</span><button aria-label="Dismiss notification" onClick={() => { setNotice(''); setNoticeHeld(false) }}><Icon name="close" /></button></div>}
+      {(page !== 'Assessments' || !selected) && <div className="page-heading"><h1>{PAGE_DETAILS[page].title}</h1><p>{PAGE_DETAILS[page].description}</p></div>}
+      {page === 'Assessments' && !selected && <section className="stats" aria-label="Workspace totals"><div><Icon name="target" /><b>{targets.length}</b><span>Authorized targets</span></div><div><Icon name="planner" /><b>{catalogTotal}</b><span>Assessments</span></div><div><Icon name="reporter" /><b>{reportedTotal ?? '—'}</b><span>Reports completed</span></div><div><Icon name="analyst" /><b>{settings.provider_ready ? 'AI' : 'Local'}</b><span>{settings.provider_ready ? 'Provider configured' : 'Deterministic analyzer'}</span></div></section>}
 
-      {page === 'Phone demo' && <div className="demo-page" id="workspace-content" tabIndex={-1}><Suspense fallback={<div className="panel loading-panel" role="status"><div className="loading-mark" />Loading phone demo…</div>}><PhoneDemo targets={targets} executionMode={savedExecutionMode} onTargetsChanged={refresh} onCreated={async id => { await refresh(); await openWorkspaceAssessment(id) }} confirmCreate={() => !planDirty || window.confirm('Discard unsaved plan edits and create a phone demo?')} /></Suspense></div>}
+      <ErrorBoundary key={page}>
       {page === 'Scenarios' && <div className="settings-layout" id="workspace-content" tabIndex={-1}><ScenarioLibrary targets={targets} onNavigateTargets={() => navigateWorkspace('Targets')} onCreated={async id => { await refresh(); await openWorkspaceAssessment(id) }} /></div>}
-      {page === 'Settings' && <div className="settings-layout" id="workspace-content" tabIndex={-1}><ConfigurationPanel settings={settings} setSettings={value => { setSettings(value); setSshTest(null) }} savedProviderBaseUrl={savedProviderBaseUrl} sshTest={sshTest} onSave={saveSettings} onTestSsh={testSshConnection} /><TeamPanel /></div>}
+      {page === 'Settings' && <div className="settings-layout two-up" id="workspace-content" tabIndex={-1}><ConfigurationPanel settings={settings} setSettings={value => { setSettings(value); setSshTest(null) }} savedProviderBaseUrl={savedProviderBaseUrl} sshTest={sshTest} onSave={saveSettings} onTestSsh={testSshConnection} /><TeamPanel /></div>}
       {page === 'Targets' && <div className="settings-layout targets-layout" id="workspace-content" tabIndex={-1}>
-        <section className="target-inventory"><div className="panel-title"><div><span className="eyebrow">AUTHORIZED SCOPE</span><h2>Registered targets</h2></div><span className="tag">{targets.length} total</span></div><p className="muted">Review each target’s scope and rules before creating an assessment.</p>
+        <section className="target-inventory"><div className="panel-title"><div><span className="eyebrow">AUTHORIZED SCOPE</span><h2>Registered targets</h2></div><span className="tag">{targets.length} total</span></div>
           {!targets.length && <div className="empty"><Icon name="target" /><b>No targets registered yet</b><span>Add your first target using the form below, or import an engagement letter in Assessments.</span></div>}
           {targets.map(t => <article className="panel target-card" key={t.id}><div className="panel-title"><h3>{t.name}</h3><Icon name="target" /></div><code>{t.scope_domain_ip}</code><p><span className="muted">Authorized scopes</span><br />{(t.authorized_scopes || []).join(', ') || 'Primary host only'}</p><div className="target-badges"><span className="tag">{t.exploitation_authorized ? 'Verification authorized' : 'Assessment only'}</span>{t.aggressive_lab && <span className="tag">Lab mode</span>}</div><details className="target-rules"><summary>Scope rules<Icon name="chevron" /></summary><ScopePolicy value={t.engagement_policy || {}} readOnly /></details></article>)}
         </section><TargetPanel target={target} setTarget={setTarget} onAdd={addTarget} />
       </div>}
+      </ErrorBoundary>
       {page === 'Assessments' && <div className="workspace">
         <button className="secondary workspace-switcher" aria-expanded={sidebarOpen} aria-controls="assessment-sidebar" onClick={() => setSidebarOpen(v => !v)}><Icon name="planner" /><span>{selected ? 'Switch or create an assessment' : 'Browse or create an assessment'}</span><Icon name="chevron" /></button>
         <aside id="assessment-sidebar" className={`assessment-sidebar${sidebarOpen ? ' sidebar-open' : ''}`}>
-          <AssessmentsPanel assessments={assessments} targets={targets} selected={selected} onOpen={navigateAssessment} onDelete={deleteAssessment} onReset={resetWorkspace} />
+          <AssessmentsPanel assessments={assessments} targets={targets} selected={selected} onOpen={navigateAssessment} onDelete={deleteAssessment} onReset={resetWorkspace} canReset={!principal?.role || principal.role === 'admin'} />
           {catalogTotal > 30 && <div className="pagination"><button className="secondary" disabled={!catalogPage} onClick={() => setCatalogPage(p => p - 1)}>Previous</button><span>{catalogPage + 1} / {Math.ceil(catalogTotal / 30)}</span><button className="secondary" disabled={(catalogPage + 1) * 30 >= catalogTotal} onClick={() => setCatalogPage(p => p + 1)}>Next</button></div>}
           <NewAssessmentPanel targets={targets} brief={brief} briefFilename={briefFilename} mode={assessmentMode} setMode={setAssessmentMode} assessment={assessment} setAssessment={setAssessment} requirementFile={requirementFile} setRequirementFile={setRequirementFile} promptTargetIds={promptTargetIds} togglePromptTarget={togglePromptTarget} promptText={promptText} setPromptText={setPromptText} onCreateFromLetter={event => startAssessment(event, createAssessment)} onCreateFromPrompt={event => startAssessment(event, createFromPrompt)} onNavigateTargets={() => setPage('Targets')} />
         </aside>
         <section className="main-column" id="workspace-content" ref={assessmentView} tabIndex={-1} aria-label="Assessment workspace">
-          {!selected && <WorkspaceWelcome onImport={showImport} onScenarios={() => navigateWorkspace('Scenarios')} onPhoneDemo={() => navigateWorkspace('Phone demo')} />}
           {selected && <>
-            <div className="assessment-heading panel"><div><span className="eyebrow">ASSESSMENT #{selected.id} · PLAN v{selected.plan_version}</span><h2>{selectedTarget?.name || 'Authorized assessment'}</h2><code className="assessment-address">{selectedTarget?.scope_domain_ip}</code><p>{selected.objective}</p></div><div className="assessment-meta"><span className={`status ${selected.status}`}>{selected.status.replaceAll('_', ' ')}</span><span className="muted">{PHASE_LABEL(currentPhase)}</span><span className="assessment-progress">{completedSteps.length}<small> / {enabledSteps.length} steps recorded</small></span><progress aria-label="Recorded command progress" value={completedSteps.length} max={enabledSteps.length || 1} /></div></div>
-            <nav className="assessment-tabs" aria-label="Assessment sections">{['Overview', 'Plan', 'Workflow', 'Campaign', 'Findings', 'Activity', 'Report'].filter(name => name !== 'Campaign' || selectedTarget?.aggressive_lab).map(name => <button key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : 'secondary'} onClick={() => setTab(name)}><Icon name={{ Overview: 'activity', Plan: 'terminal', Workflow: 'layers', Campaign: 'exploiter', Findings: 'analyst', Activity: 'executor', Report: 'reporter' }[name]} />{name}{name === 'Findings' ? ` (${selected.finding_count || 0})` : ''}</button>)}</nav>
+            <div className="view-head">
+            <div className="assessment-heading panel"><div><div className="assessment-crumb"><button type="button" className="text-button all-assessments" onClick={closeAssessment}><Icon name="arrow" />All assessments</button><span className="muted">#{selected.id} · plan v{selected.plan_version}</span></div><h2>{selectedTarget?.name || 'Authorized assessment'}</h2><code className="assessment-address">{selectedTarget?.scope_domain_ip}</code><p title={selected.objective}>{selected.objective}</p></div><div className="assessment-meta"><span className={`status ${selected.status}`}>{selected.status.replaceAll('_', ' ')}</span><span className="muted">{PHASE_LABEL(currentPhase)}</span><span className="assessment-progress">{completedSteps.length}<small> / {enabledSteps.length} steps recorded</small></span><progress aria-label="Recorded command progress" value={completedSteps.length} max={enabledSteps.length || 1} /></div></div>
+            <nav className="assessment-tabs" aria-label="Assessment sections">{ASSESSMENT_TABS.filter(name => name !== 'Campaign' || selectedTarget?.aggressive_lab).map(name => <button key={name} aria-current={tab === name ? 'page' : undefined} className={tab === name ? 'active' : 'secondary'} onClick={() => setTab(name)}><Icon name={{ Overview: 'activity', Plan: 'terminal', Workflow: 'layers', Campaign: 'exploiter', Findings: 'analyst', Activity: 'executor', Report: 'reporter' }[name]} />{name}{name === 'Findings' ? ` (${selected.finding_count || 0})` : ''}</button>)}</nav>
             {planDirty && <div className="notice" role="status">Unsaved plan changes{tab !== 'Plan' && <button className="secondary compact" onClick={savePlan} disabled={busy || !planEditable}>Save plan</button>}</div>}
             {runningStep !== null && <div className="run-banner" role="status"><Icon name="activity" />Step {runningStep + 1} {liveExec?.state || 'queued'} · {liveElapsed}s <button className="secondary compact" onClick={() => setTab('Plan')}>View output</button><button className="danger compact" onClick={cancelExecution} disabled={busy}>Cancel execution</button></div>}
-            {tab === 'Overview' && <PhasePipeline selected={selected} selectedTarget={selectedTarget} phases={phases} nextDraftable={nextDraftable} currentPhase={currentPhase} nextProposals={nextProposals} pickedCandidates={pickedCandidates} setPickedCandidates={setPickedCandidates} planEditable={planEditable} onDraftPhase={draftPhase} onPropose={proposeNextSteps} onDismissProposals={() => { setNextProposals(null); setPickedCandidates(new Set()) }} onAddPicked={addPickedCandidates} canAnalyze={canAnalyze} canReport={canReport} planDirty={planDirty} running={runningStep !== null} onReviewPlan={() => setTab('Plan')} onAnalyze={analyze} onReport={() => setTab('Report')} />}
+            </div>
+            <div className="view-body" key={`${selected.id}-${tab}`}><ErrorBoundary>
+            {tab === 'Overview' && <PhasePipeline selected={selected} selectedTarget={selectedTarget} phases={phases} nextDraftable={nextDraftable} currentPhase={currentPhase} nextProposals={proposals} pickedCandidates={pickedCandidates} setPickedCandidates={setPickedCandidates} planEditable={planEditable} onDraftPhase={draftPhase} onPropose={proposeNextSteps} onDismissProposals={closeProposals} onAddPicked={addPickedCandidates} {...next} />}
+            {tab === 'Plan' && <NextAction {...next} hideReview />}
             {tab === 'Plan' && <PlanEditor selected={selected} selectedTarget={selectedTarget} draftPlan={draftPlan} setDraftPlan={setDraftPlan} executionByStep={executionByStep} runningStep={runningStep} liveExec={liveExec} liveElapsed={liveElapsed} planLocked={planLocked} planEditable={planEditable} planDirty={planDirty} capabilities={capabilities} toolNames={toolNames} onSave={savePlan} onExecute={execute} onDelete={deleteStep} />}
             {tab === 'Report' && <AnalysisPanel selected={selected} currentPhase={currentPhase} phaseSteps={phaseSteps} phaseCompleted={phaseCompleted} planDirty={planDirty} canAnalyze={canAnalyze} canReport={canReport} reportUrl={reportUrl} onAnalyze={analyze} onReport={report} onDownloadReport={downloadReport} />}
             {tab === 'Workflow' && <WorkflowPanel key={selected.id} assessment={selected} onChanged={async () => { await reloadAssessment(selected.id); await refresh() }} onRetest={async id => { await refresh(); await openWorkspaceAssessment(id) }} onReviewPlan={() => setTab('Plan')} />}
@@ -688,11 +794,12 @@ function App() {
             {tab === 'Activity' && <><CrewPanel crew={crew} activeAgent={activeAgent} feed={feed} onClearFeed={() => setFeed([])} /><AuditTrailPanel assessmentId={selected.id} executions={selected.executions} /></>}
             {tab === 'Report' && <ReportVersions assessmentId={selected.id} status={selected.status} revision={reportRevision} />}
             {(tab === 'Overview' || tab === 'Report') && <ObjectiveEvidence result={selected.objective_result} />}
+            </ErrorBoundary></div>
           </>}
-          {(!selected || tab === 'Overview') && <div className="letter-container" ref={importView}><LetterPanel collapsed={!!selected} brief={brief} briefFilename={briefFilename} targets={targets} onClear={() => { setBrief(null); setBriefFilename(''); setBriefText('') }} onImport={importBrief} onRegisterTarget={registerBriefTarget} onSetup={() => startAssessment(null, setupFromBrief)} rules={<><p>Review the letter’s exclusions and dates before registering targets.</p><ScopePolicy value={reviewedPolicy} onChange={setReviewedPolicy} /></>} /></div>}
+          {!selected && <div className="view-body"><WorkspaceWelcome onImport={showImport} onScenarios={() => navigateWorkspace('Scenarios')} onAddTarget={() => navigateWorkspace('Targets')} progress={{ targets: targets.length, assessments: catalogTotal, reported: reportedTotal }} />
+          <div className="letter-container" ref={importView}><LetterPanel brief={brief} briefFilename={briefFilename} targets={targets} warnings={briefWarnings} onClear={clearBrief} onImport={importBrief} onRegisterTarget={registerBriefTarget} onSetup={() => startAssessment(null, setupFromBrief)} rules={<><p>Review the letter’s exclusions and dates before registering targets.</p><ScopePolicy value={reviewedPolicy} onChange={setReviewedPolicy} /></>} /></div></div>}
         </section>
       </div>}
-      <footer><span>Red Team Control Center · Evidence-led, operator-driven.</span><span>Human approval before execution</span></footer>
     </WorkspaceChrome>
     {searchOpen && <CommandPalette assessments={assessments} targets={targets} onNavigate={navigateWorkspace} onAssessment={navigateAssessment} onClose={() => setSearchOpen(false)} />}
   </AppContext.Provider>

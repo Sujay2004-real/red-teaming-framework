@@ -37,7 +37,7 @@ test('a rejected operator key remains on the gate, can be retried, and is never 
   expect(localStorage.getItem(KEY_STORAGE)).toBeNull()
 })
 
-test('the selected assessment and next action come before the collapsed letter panel', async () => {
+test('the selected assessment and next action lead the view, and the letter panel waits on the assessments page', async () => {
   const user = userEvent.setup()
   setOperatorKey('valid-key')
   const assessment = { id: 3, target_id: 1, objective: 'Review security headers', status: 'awaiting_approval', plan_version: 1, current_phase: 'recon', analyzed_phases: [], plan: [{ tool: 'curl', command: 'curl -I http://lab.test', enabled: true }], executions: [], finding_count: 0 }
@@ -55,10 +55,11 @@ test('the selected assessment and next action come before the collapsed letter p
   expect(screen.getByRole('button', { name: 'Review command plan' })).toBeEnabled()
   expect(screen.getByText('1 step awaiting your approval')).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Review command plan' }).compareDocumentPosition(document.querySelector('.pipeline')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-  const letter = document.querySelector('.brief-panel')
-  expect(letter).not.toHaveAttribute('open')
-  expect(heading.compareDocumentPosition(letter) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(heading).toBeVisible()
+  expect(document.querySelector('.brief-panel')).toBeNull()
   expect(screen.getAllByText('Not authorized', { selector: '.stage-label' })[0].closest('li')).toHaveClass('blocked')
+  await user.click(screen.getByRole('button', { name: 'All assessments' }))
+  expect(await screen.findByText('Import engagement letter')).toBeVisible()
 })
 
 test('requirements attachment stays visible, rejects unsupported replacements, and can be removed', async () => {

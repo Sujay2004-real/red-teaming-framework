@@ -22,6 +22,11 @@ export const PLAN_SOURCE_NOTE = {
   user: 'Using the plan you supplied.',
 }
 
+// True when a letter asks for different enforcement from the target already on
+// file: another set of refused tools, or another exploitation authorization.
+export const rulesDiffer = (existing, wanted) => !!existing.exploitation_authorized !== !!wanted.exploitation_authorized
+  || (wanted.restricted_tools || []).some(tool => !existing.restricted_tools?.includes(tool))
+
 export const samePlan = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || [])
 
 // The engagement lifecycle the stepper visualises.

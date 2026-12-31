@@ -34,7 +34,7 @@ def snapshot(client, aid):
 
 def test_catalog_and_graph_validation(client):
     assert len(client.get('/framework/techniques').json()['items']) == 8
-    assert client.get('/framework/scenarios').json()['total'] == 4
+    assert client.get('/framework/scenarios').json()['total'] == 3
     for definition in builtin_scenarios():
         assert Scenario.model_validate(definition)
     invalid = builtin_scenarios()[0]

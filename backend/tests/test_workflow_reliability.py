@@ -281,3 +281,28 @@ def test_migrations_fresh_and_legacy(tmp_path):
             if legacy:
                 assert connection.execute(text('SELECT name FROM targets WHERE id=1')).scalar() == 'preserved'
         engine.dispose()
+
+def test_catalog_finds_every_assessment_of_a_letter(workspace):
+    client, sessions = workspace
+    assessment = create(client)
+    with sessions() as db:
+        db.get(Assessment, assessment['id']).engagement_brief = {'engagement_ref': 'ENG-1'}
+        for i in range(31):
+            db.add(Assessment(target_id=assessment['target_id'], objective=f'Run {i}', status='awaiting_approval'))
+        db.commit()
+    found = client.get('/catalog/assessments', params={'engagement_ref': 'ENG-1'}).json()
+    assert [item['id'] for item in found['items']] == [assessment['id']] and found['total'] == 1
+    assert client.get('/catalog/assessments', params={'engagement_ref': 'ENG'}).json()['total'] == 0
+    assert client.get('/catalog/assessments').json()['total'] == 32
+
+
+def test_tool_filter_matches_a_partly_typed_name(workspace):
+    client, sessions = workspace
+    assessment = create(client)
+    with sessions() as db:
+        db.add(Finding(assessment_id=assessment['id'], fingerprint='a', title='A', severity='Low', source_tools=['nmap', 'nuclei']))
+        db.add(Finding(assessment_id=assessment['id'], fingerprint='b', title='B', severity='Low', source_tools=['curl']))
+        db.commit()
+    path = f"/assessments/{assessment['id']}/findings"
+    for typed, total in (('nuc', 1), ('Nuclei', 1), ('curl', 1), ('url', 0), ('%', 0), ('_', 0)):
+        assert client.get(path, params={'tool': typed}).json()['total'] == total, typed

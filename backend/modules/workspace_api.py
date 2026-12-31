@@ -4,7 +4,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import or_, func
+from sqlalchemy import String, cast, or_, func
 from sqlalchemy.orm import Session, load_only
 from database import Assessment, ExecutionAttempt, Finding, FindingReview, ReportVersion, ToolExecution, get_db, utcnow
 from modules.api_auth import verify_operator_key
@@ -27,9 +27,14 @@ def review_data(row):
 
 
 @router.get('/catalog/assessments')
-def catalog(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100), db: Session = Depends(get_db)):
+def catalog(offset: int = Query(0, ge=0), limit: int = Query(30, ge=1, le=100),
+            engagement_ref: str = Query('', max_length=200), db: Session = Depends(get_db)):
     fields = ('id', 'target_id', 'objective', 'status', 'current_phase', 'created_at', 'completed_at', 'plan_version')
     query = db.query(Assessment.id)
+    # Letter setup asks which targets this letter already has a plan for. The
+    # answer has to cover every assessment, not only the page being viewed.
+    if engagement_ref:
+        query = query.filter(Assessment.engagement_brief['engagement_ref'].as_string() == engagement_ref)
     rows = query.with_entities(*(getattr(Assessment, key) for key in fields)).order_by(Assessment.id.desc()).offset(offset).limit(limit).all()
     return {'items': [{k: getattr(row, k) for k in fields} for row in rows], 'total': query.count(),
             'reported_total': query.filter(Assessment.status == 'reported').count(), 'offset': offset, 'limit': limit}
@@ -74,7 +79,9 @@ def findings(assessment_id: int, offset: int = Query(0, ge=0), limit: int = Quer
     if verification:
         query = query.filter(Finding.verification == ('' if verification == 'unverified' else verification))
     if tool:
-        query = query.filter(Finding.source_tools.contains('"' + tool + '"'))
+        # Match while the operator is still typing: "nuc" finds nuclei.
+        query = query.filter(cast(Finding.source_tools, String).ilike(
+            '%"' + tool.strip().replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%', escape='\\'))
     total = query.count()
     # Aggregate the filtered result before pagination; the severity chart must
     # describe the whole matching set, rather than just the visible 30 rows.
